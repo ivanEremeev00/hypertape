@@ -9,6 +9,7 @@ from hypertape_copy.api import Asset
 from hypertape_copy.config import Limits
 from hypertape_copy.execution import DryRunExecutor, Executor, LiveExecutor
 from hypertape_copy.risk import Order, RiskRejected, View
+from hypertape_copy.state import ZERO, day_start, kill_file
 
 BTC = Asset(0, "BTC", 5, 40)
 
@@ -20,7 +21,9 @@ def world():
 
 @pytest.fixture
 def bot(world, tmp_path):
-    return Bot(world, tmp_path)
+    bot = Bot(world, tmp_path)
+    bot.state.open_day(day_start(world.now), ZERO)
+    return bot
 
 
 def view(bot, equity=1000, sizes=None):
@@ -34,7 +37,7 @@ def buy(size, price=50000, coin="BTC"):
 
 
 def own(bot, coin, size, price=None):
-    bot.state.apply_fill(coin, D(size), D(price or bot.world.mids[coin]), D(0))
+    bot.own(coin, size, price)
 
 
 def refused(bot, order, text, **kwargs):
@@ -61,8 +64,8 @@ def test_coin_and_total_caps(bot):
 
 def test_unresolved_entries_count_as_exposure(bot):
     bot.state.create_intent("ETH", True, D("0.14"), D(2000), False, 1000)  # $280 in flight
-    own(bot, "SOL", "3.8")  # $190
-    refused(bot, buy("0.001"), "max_total_usd")
+    assert bot.gate.exposure(bot.world.mids) == {"ETH": 280}
+    refused(bot, buy("0.001"), "another order is unresolved")
 
 
 def test_leverage_cap_includes_manual_positions(bot):
@@ -81,14 +84,12 @@ def test_slippage_cap_applies_to_exits_too(bot):
 def test_order_rate_reserves_room_for_exits(bot, world):
     own(bot, "ETH", "0.02")
     for _ in range(8):
-        intent = bot.state.create_intent("SOL", True, D(1), D(50), False, 1000)
-        bot.state.settle(intent, D(0), D(0), D(0))
+        bot.state.finish(bot.state.create_intent("SOL", True, D(1), D(50), False, 1000).cloid)
     refused(bot, buy("0.001"), "reserved for exits")
     leave = Order("ETH", False, D("0.02"), D(2000), True)
     bot.gate.check(leave, view(bot))
     for _ in range(2):
-        intent = bot.state.create_intent("SOL", True, D(1), D(50), False, 1000)
-        bot.state.settle(intent, D(0), D(0), D(0))
+        bot.state.finish(bot.state.create_intent("SOL", True, D(1), D(50), False, 1000).cloid)
     refused(bot, leave, "rate limit")
     world.step(61)
     bot.gate.check(buy("0.001"), view(bot))
@@ -108,7 +109,7 @@ def test_reduce_only_is_bounded_by_ownership(bot):
     own(bot, "BTC", "0.001")
     refused(bot, sell, "larger than the bot-owned")
     refused(bot, Order("BTC", True, D("0.001"), D(50000), True), "must shrink")
-    refused(bot, Order("BTC", False, D("0.001"), D(50000), True), "no longer holds", sizes={"BTC": D(-1)})
+    refused(bot, Order("BTC", False, D("0.001"), D(50000), True), "no longer holds", sizes={"BTC": D("-0.001")})
     refused(bot, Order("BTC", False, D("0.0005"), D(50000), False), "opposite position")
 
 
@@ -134,33 +135,22 @@ def test_daily_loss_latches_survives_restart_and_allows_exits(bot, world, caplog
 
 
 def test_fees_alone_count_toward_the_daily_loss(bot):
-    bot.state.apply_fill("BTC", D("0.001"), D(50000), D(30))
-    bot.state.apply_fill("BTC", D("-0.001"), D(50000), D(20))
+    bot.own("BTC", "0.001", fee=30)
+    bot.own("BTC", "-0.001", fee=20)
     refused(bot, buy("0.001"), "daily_loss")
-
-
-def test_new_utc_day_starts_from_the_last_saved_value(bot, world):
-    own(bot, "BTC", "0.001")
-    world.mids["BTC"] = D(30000)
-    assert bot.state.mark(world.mids) == -20
-    world.step(9 * 3600)  # 01:00 UTC on the next day, with a further loss while offline
-    world.mids["BTC"] = D(20000)
-    bot.restart()
-    assert bot.state.daily_pnl() == 0
-    assert bot.state.mark(world.mids) == -10
 
 
 def test_exposure_breach_latches(bot, world):
     own(bot, "BTC", "0.006")
     world.mids["BTC"] = D(50001)
-    bot.gate.update_breaches(world.mids)
+    bot.gate.update_breaches(view(bot))
     assert bot.state.halt_reason() == "exposure"
 
 
 def test_kill_file_blocks_everything_except_explicit_flatten(bot):
     own(bot, "BTC", "0.001")
     leave = Order("BTC", False, D("0.001"), D(50000), True)
-    bot.config.kill_file.write_text("")
+    kill_file().write_text("")
     refused(bot, buy("0.001"), "kill switch")
     refused(bot, leave, "kill switch")
     bot.gate.check(leave, view(bot), allow_killed=True)

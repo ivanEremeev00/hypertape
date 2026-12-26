@@ -2,26 +2,28 @@
 
 import logging
 import math
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from .api import Account, ApiError, Asset, InfoClient, http_json, to_decimal, wire
+from .api import Account, ApiError, Asset, InfoClient, Position, http_json, to_decimal, wire
 from .config import Config
-from .constants import API_URLS, DEFAULT_TAKER_RATE
-from .risk import Order, RiskGate, View
-from .state import ZERO, Intent, State
+from .constants import API_URLS, BUILDER_ADDRESS, BUILDER_FEE_TENTHS_BP
+from .journal import CLOCK_SLACK_MS, SETTLE_MS, Journal, paper_fee
+from .risk import Order, RiskGate, RiskRejected, View
+from .state import CLOID_PREFIX, ZERO, Intent, State
 
 log = logging.getLogger("hypertape_copy")
 ORDER_TTL_MS = 15_000
 RESOLVE_GRACE_MS = 10_000
-FILL_WAIT_MS = 60_000
+CONFIRM_MS = 5_000  # an order counts as never executed only after two checks this far apart
 
 
 @dataclass(frozen=True)
 class Outcome:
+    """The exchange's answer. It never changes a live position: only booked fills do."""
+
     status: str  # filled, rejected or unknown
     filled: Decimal = ZERO
     avg_px: Decimal = ZERO
@@ -31,61 +33,55 @@ class Outcome:
 class Executor:
     live = False
 
-    def __init__(self, config: Config, state: State, gate: RiskGate, taker_rate: Decimal = DEFAULT_TAKER_RATE):
+    def __init__(self, config: Config, state: State, gate: RiskGate):
         self.config = config
         self.state = state
         self.gate = gate
-        self.taker_rate = taker_rate
         self.builder_ok = True
-
-    @property
-    def builder_rate(self) -> Decimal:
-        return Decimal(self.config.builder_fee_tenths_bp) / 100_000 if self.builder_ok else ZERO
-
-    def fee(self, filled: Decimal, price: Decimal) -> Decimal:
-        """Hyperliquid's taker fee plus the builder fee."""
-        return filled * price * (self.taker_rate + self.builder_rate)
 
     def place(self, order: Order, view: View, asset: Asset, allow_killed: bool = False) -> Outcome:
         self.gate.check(order, view, allow_killed)
         intent = self.state.create_intent(
             order.coin, order.is_buy, order.size, order.limit_px, order.reduce_only, ORDER_TTL_MS
         )
-        outcome = self._send(intent, asset, view)
-        if outcome.status == "unknown":
+        outcome = self._send(intent, asset, view, allow_killed)
+        if outcome.status == "rejected":
+            self.state.expect(intent.cloid, ZERO)
+            self._finish(intent.cloid, outcome.note)
+        elif outcome.status == "unknown":
             log.warning(
                 "%s order outcome is unknown (%s). Checking its status before anything else", order.coin, outcome.note
             )
-        else:
-            self._settle(intent, outcome)
         return outcome
 
-    def _settle(self, intent: Intent, outcome: Outcome) -> None:
-        filled = outcome.filled
-        if not 0 <= filled <= intent.size:
-            log.critical("ALERT: %s reported fill %s for an order of %s", intent.coin, filled, intent.size)
-        self.state.settle(intent, filled, outcome.avg_px, self.fee(filled, outcome.avg_px), outcome.note)
-        side = "BUY" if intent.is_buy else "SELL"
-        label = "LIVE" if self.live else "DRY-RUN"
-        kind = " reduce-only" if intent.reduce_only else ""
-        if filled:
-            log.info("%s %s%s %s %s @ %s", label, side, kind, filled, intent.coin, outcome.avg_px)
+    def _finish(self, cloid: str, note: str = "") -> None:
+        self.state.finish(cloid, note)
+        intent = self.state.intent(cloid)
+        text = f"{'LIVE' if self.live else 'DRY-RUN'} {'BUY' if intent.is_buy else 'SELL'}"
+        text += " reduce-only" if intent.reduce_only else ""
+        if intent.filled:
+            log.info("%s %s %s @ %.6g", text, intent.filled, intent.coin, self.state.average_price(cloid))
         else:
-            log.warning("%s %s%s %s %s did not fill: %s", label, side, kind, intent.size, intent.coin, outcome.note)
+            log.warning("%s %s %s did not fill: %s", text, intent.size, intent.coin, note or "no match")
 
-    def _send(self, intent: Intent, asset: Asset, view: View) -> Outcome:
+    def _send(self, intent: Intent, asset: Asset, view: View, allow_killed: bool) -> Outcome:
         raise NotImplementedError
 
-    def account(self, mids: dict[str, Decimal]) -> Account:
+    def account(self, mids: dict[str, Decimal], verify: bool = False) -> Account:
         raise NotImplementedError
 
-    def resolve_pending(self) -> None:
+    def settle(self, own: Account, journal: Journal) -> None:
+        """Close the books on orders whose fills are all in the journal."""
         raise NotImplementedError
+
+    def open_orders(self) -> list[dict]:
+        return []
 
     def cancel_open(self, assets: dict[str, Asset]) -> int:
-        raise NotImplementedError
+        """Cancel resting orders of this bot. Return how many are still open afterwards."""
+        return 0
 
-    def prepare_entry(self, asset: Asset) -> None:
+    def prepare_entry(self, order: Order, view: View, asset: Asset) -> None:
         """Apply the leverage setting before the first entry in a coin."""
 
 
@@ -94,32 +90,34 @@ class DryRunExecutor(Executor):
 
     ASSUMED_SLIPPAGE_BPS = Decimal(5)
 
-    def _send(self, intent: Intent, asset: Asset, view: View) -> Outcome:
+    def _send(self, intent: Intent, asset: Asset, view: View, allow_killed: bool) -> Outcome:
         shift = self.ASSUMED_SLIPPAGE_BPS / 10_000 * (1 if intent.is_buy else -1)
         price = view.mids[intent.coin] * (1 + shift)
         price = min(price, intent.limit_px) if intent.is_buy else max(price, intent.limit_px)
+        change = intent.size if intent.is_buy else -intent.size
+        state = self.state
+        with state.transaction():
+            state.book_fill(
+                intent.cloid, intent.coin, state.clock_ms(), price, change, change, paper_fee(intent.size, price),
+                state.owned_size(intent.coin) + change, intent.cloid,
+            )  # fmt: skip
+            state.expect(intent.cloid, intent.size)
+            self._finish(intent.cloid)
         return Outcome("filled", intent.size, price)
 
-    def account(self, mids: dict[str, Decimal]) -> Account:
-        from .api import Position
-
+    def account(self, mids: dict[str, Decimal], verify: bool = False) -> Account:
         owned = self.state.owned()
-        if any(coin not in mids for coin in owned):
-            raise ApiError("A price is missing for a paper position")
-        realized, fees = self.state.totals()
-        unrealized = sum((o.szi * (mids[c] - o.entry_px) for c, o in owned.items()), ZERO)
-        equity = self.config.dry_run_equity_usd + realized - fees + unrealized
-        notional = sum((abs(o.szi) * mids[c] for c, o in owned.items()), ZERO)
+        price = {coin: mids.get(coin, item.entry_px) for coin, item in owned.items()}
+        equity = self.config.dry_run_equity_usd + (self.state.value(price) or ZERO)
+        notional = sum((abs(o.szi) * price[c] for c, o in owned.items()), ZERO)
         positions = {c: Position(o.szi, o.entry_px, Decimal(1)) for c, o in owned.items()}
         return Account(self.state.clock_ms(), equity, equity, notional, positions)
 
-    def resolve_pending(self) -> None:
+    def settle(self, own: Account, journal: Journal) -> None:
         # Only a crash between two local writes leaves one of these. Nothing was ever sent.
         for intent in self.state.pending().values():
-            self.state.settle(intent, ZERO, ZERO, ZERO, "interrupted")
-
-    def cancel_open(self, assets: dict[str, Asset]) -> int:
-        return 0
+            self.state.expect(intent.cloid, ZERO)
+            self._finish(intent.cloid, "interrupted")
 
 
 class LiveExecutor(Executor):
@@ -132,10 +130,9 @@ class LiveExecutor(Executor):
         gate: RiskGate,
         info: InfoClient,
         signer,
-        taker_rate: Decimal = DEFAULT_TAKER_RATE,
         post: Callable[[str, dict], Any] = http_json,
     ):
-        super().__init__(config, state, gate, taker_rate)
+        super().__init__(config, state, gate)
         if not config.account_address or signer.address.lower() == config.account_address:
             raise ValueError("Live trading needs an agent key that differs from the account")
         self.info = info
@@ -143,14 +140,18 @@ class LiveExecutor(Executor):
         self.user = config.account_address
         self._post = post
         self._url = API_URLS[config.network] + "/exchange"
+        self._unseen: dict[str, int] = {}  # when an order was first found to be unknown to the exchange
 
     def _exchange(self, action: dict, expires_ms: int | None = None) -> dict:
+        self.info.budget.charge(1)
         answer = self._post(self._url, self.signer.request(action, expires_ms))
         if not isinstance(answer, dict) or answer.get("status") not in ("ok", "err"):
             raise ApiError("Unexpected exchange response")
         return answer
 
-    def _send(self, intent: Intent, asset: Asset, view: View) -> Outcome:
+    def _send(self, intent: Intent, asset: Asset, view: View, allow_killed: bool) -> Outcome:
+        if not intent.reduce_only and not self.builder_ok:
+            return Outcome("rejected", note="the builder fee is not approved")
         action: dict = {
             "type": "order",
             "orders": [
@@ -166,8 +167,12 @@ class LiveExecutor(Executor):
             ],
             "grouping": "na",
         }
-        if self.builder_rate:
-            action["builder"] = {"b": self.config.builder_address.lower(), "f": self.config.builder_fee_tenths_bp}
+        if self.builder_ok:
+            action["builder"] = {"b": BUILDER_ADDRESS.lower(), "f": BUILDER_FEE_TENTHS_BP}
+        try:
+            self.gate.check_switch(intent.reduce_only, allow_killed)
+        except RiskRejected as error:
+            return Outcome("rejected", note=f"not sent, {error}")
         try:
             answer = self._exchange(action, intent.expires_ms)
         except ApiError as error:
@@ -178,7 +183,9 @@ class LiveExecutor(Executor):
             status = answer["response"]["data"]["statuses"][0]
             if "filled" in status:
                 fill = status["filled"]
-                return Outcome("filled", to_decimal(fill["totalSz"]), to_decimal(fill["avgPx"]))
+                filled, price = to_decimal(fill["totalSz"]), to_decimal(fill["avgPx"])
+                self._expect(intent, filled)
+                return Outcome("filled", filled, price)
             if "error" in status:
                 return self._rejected(str(status["error"]))
         except (KeyError, IndexError, TypeError, ApiError):
@@ -192,80 +199,96 @@ class LiveExecutor(Executor):
             log.critical("ALERT: the builder fee was refused. New entries stop. Exits continue without it")
         return Outcome("rejected", note=message)
 
-    def account(self, mids: dict[str, Decimal]) -> Account:
-        return self.info.account(self.user)
+    def _expect(self, intent: Intent, filled: Decimal) -> None:
+        if 0 <= filled <= intent.size:
+            self.state.expect(intent.cloid, filled)
+        else:
+            self._contradiction(intent, f"it reports {filled} filled for an order of {intent.size}")
 
-    def resolve_pending(self) -> None:
-        """Find out what happened to orders with an unknown outcome. Never resend blindly."""
+    def _contradiction(self, intent: Intent, detail: str) -> None:
+        """Leave the order unresolved, which freezes the coin and all entries, and halt."""
+        if self.state.halt("contradiction", f"{intent.coin} order: {detail}"):
+            log.critical(
+                "ALERT: the exchange contradicts our %s order: %s. The bot leaves that coin alone. Check your account, "
+                "then run: hypertape-copy resume --release %s", intent.coin, detail, intent.coin,
+            )  # fmt: skip
+
+    def account(self, mids: dict[str, Decimal], verify: bool = False) -> Account:
+        return self.info.account(self.user, verify)
+
+    def settle(self, own: Account, journal: Journal) -> None:
         for intent in self.state.pending().values():
-            try:
-                outcome = self._lookup(intent)
-            except ApiError as error:
-                log.warning("Cannot read the %s order status yet (%s). Holding that coin", intent.coin, error)
+            if intent.expected is None and intent.filled == intent.size:
+                self.state.expect(intent.cloid, intent.size)  # the fills alone prove it
+            elif intent.expected is None:
+                try:
+                    self._look_up(intent, own, journal)
+                except ApiError as error:
+                    log.warning("Cannot read the %s order status yet (%s). Holding that coin", intent.coin, error)
+            intent = self.state.intent(intent.cloid)
+            if intent.expected is None or intent.coin in journal.broken:
                 continue
-            if outcome:
-                self._settle(intent, outcome)
+            if intent.filled == intent.expected:
+                self._unseen.pop(intent.cloid, None)
+                self._finish(intent.cloid)
+            elif intent.filled > intent.expected:
+                self._contradiction(intent, f"{intent.filled} was filled, but it reports {intent.expected}")
+            elif self.state.clock_ms() > intent.expires_ms + SETTLE_MS:
+                self._contradiction(intent, f"only {intent.filled} of {intent.expected} appears in the fill history")
 
-    def _lookup(self, intent: Intent) -> Outcome | None:
+    def _look_up(self, intent: Intent, own: Account, journal: Journal) -> None:
+        """Find out what happened to an order with an unknown outcome. Never resend blindly."""
         now = self.state.clock_ms()
         answer = self.info.order_status(self.user, intent.cloid)
         if answer.get("status") == "unknownOid":
-            # expiresAfter guarantees that the exchange cannot accept the order later.
-            if now > intent.expires_ms + RESOLVE_GRACE_MS:
-                return Outcome("rejected", note="the order never reached the exchange")
-            return None
+            # expiresAfter rules out a late acceptance, but not an earlier fill that is not listed yet.
+            # So account, fills and status must all agree, twice, on data from after the expiry.
+            settled = min(now - RESOLVE_GRACE_MS, own.time_ms) > intent.expires_ms and intent.coin not in journal.frozen
+            if not settled:
+                self._unseen.pop(intent.cloid, None)
+            elif now - self._unseen.setdefault(intent.cloid, now) >= CONFIRM_MS:
+                self.state.expect(intent.cloid, intent.filled)
+            return
+        self._unseen.pop(intent.cloid, None)
         try:
             order, status = answer["order"]["order"], str(answer["order"]["status"])
-            oid = order["oid"]
-            expected = to_decimal(order["origSz"]) - to_decimal(order["sz"])
-        except (KeyError, TypeError):
+            size, left = to_decimal(order["origSz"]), to_decimal(order["sz"])
+            same = (order["cloid"], order["coin"], order["side"], size) == (
+                intent.cloid, intent.coin, "B" if intent.is_buy else "A", intent.size,
+            )  # fmt: skip
+            on_time = -CLOCK_SLACK_MS <= int(order["timestamp"]) - intent.created_ms <= ORDER_TTL_MS + CLOCK_SLACK_MS
+        except (KeyError, TypeError, ValueError):
             raise ApiError("Unexpected orderStatus response") from None
-        if status in ("open", "triggered"):
-            return None  # IOC orders do not rest. The next check sees the final status.
-        if status.endswith("Rejected") or status == "rejected":
-            return Outcome("rejected", note=status)
-        filled, value = ZERO, ZERO
-        try:
-            for fill in self.info.fills_since(self.user, intent.created_ms - 60_000):
-                if fill["oid"] == oid:
-                    size = to_decimal(fill["sz"])
-                    filled += size
-                    value += size * to_decimal(fill["px"])
-        except (KeyError, TypeError):
-            raise ApiError("Unexpected fills response") from None
-        if filled < expected or (status == "filled" and not filled):
-            if now < intent.expires_ms + FILL_WAIT_MS:
-                return None  # The fill list lags behind the order status.
-            log.warning("%s fills are incomplete. Using the size from the order status", intent.coin)
-            return Outcome("filled" if expected else "rejected", expected, intent.limit_px, status)
-        if not filled:
-            return Outcome("rejected", note=status)
-        return Outcome("filled", filled, value / filled, status)
+        if not same or not on_time:
+            self._contradiction(intent, "the order stored under its ID is a different one")
+        elif status not in ("open", "triggered"):
+            self._expect(intent, size - left)
+
+    def open_orders(self) -> list[dict]:
+        return self.info.open_orders(self.user)
 
     def cancel_open(self, assets: dict[str, Asset]) -> int:
         """Cancel resting orders that this bot placed. The user's own orders are never touched."""
-        ours = self.state.known_cloids()
-        cancels = [
-            {"asset": assets[order["coin"]].index, "cloid": order["cloid"]}
-            for order in self.info.open_orders(self.user)
-            if order.get("cloid") in ours and order.get("coin") in assets
-        ]
-        if not cancels:
-            return 0
-        answer = self._exchange({"type": "cancelByCloid", "cancels": cancels})
-        try:
-            statuses = answer["response"]["data"]["statuses"]
-        except (KeyError, TypeError):
-            raise ApiError(f"Cancel failed: {answer.get('response')}") from None
-        failed = [s for s in statuses if s != "success"]
-        if failed:
-            log.warning("Some cancels were not accepted: %s", failed)
-        return len(cancels) - len(failed)
 
-    def prepare_entry(self, asset: Asset) -> None:
+        def ours() -> list[dict]:
+            return [o for o in self.open_orders() if str(o.get("cloid")).startswith(CLOID_PREFIX)]
+
+        found = ours()
+        cancels = [{"asset": assets[o["coin"]].index, "cloid": o["cloid"]} for o in found if o.get("coin") in assets]
+        if not cancels:
+            return len(found)
+        answer = self._exchange({"type": "cancelByCloid", "cancels": cancels})
+        if answer["status"] != "ok":
+            log.warning("Cancel refused: %s", answer.get("response"))
+        return len(ours())  # the open orders themselves are the only proof
+
+    def prepare_entry(self, order: Order, view: View, asset: Asset) -> None:
         # Isolated margin keeps a loss in a copied position away from the user's other margin.
+        self.gate.check(order, view)
+        self.state.count_action()
         leverage = max(1, min(math.floor(self.config.limits.max_leverage), asset.max_leverage))
         action = {"type": "updateLeverage", "asset": asset.index, "isCross": False, "leverage": leverage}
-        answer = self._exchange(action, time.time_ns() // 1_000_000 + ORDER_TTL_MS)
+        self.gate.check_switch()
+        answer = self._exchange(action, self.state.clock_ms() + ORDER_TTL_MS)
         if answer["status"] != "ok":
             raise ApiError(f"Leverage update refused: {answer.get('response')}")

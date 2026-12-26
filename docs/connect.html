@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-iwPzV2XWo7sFD6juRIwhPijnFI5eh31z+jL+X5+zLVU='; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://api.hyperliquid.xyz https://api.hyperliquid-testnet.xyz; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-KFwAR7oiGelIJn7Oi+jnmIWFqcR2GLWSqox5qWePRMA='; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://api.hyperliquid.xyz https://api.hyperliquid-testnet.xyz; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#0b0f17">
   <meta name="robots" content="noindex">
@@ -69,6 +69,8 @@
       background: var(--canvas); color: var(--white); font: 14px/1.4 Consolas, monospace;
     }
     input[type="text"] { width: 100%; margin-top: 6px }
+    .verify { padding: 14px 16px; border: 1px solid #394658; border-radius: 9px; background: var(--canvas) }
+    .verify code { display: block; margin-top: 4px; font-size: 16px; font-weight: bold; overflow-wrap: anywhere }
     .check { display: flex; gap: 10px; align-items: flex-start }
     .check input { width: 20px; height: 20px; margin: 2px 0 0; flex-shrink: 0; accent-color: var(--green) }
     .warn { color: var(--amber) }
@@ -122,7 +124,11 @@
         <label for="agent">Agent address printed by <code>hypertape-copy init</code></label>
         <input id="agent" type="text" spellcheck="false" autocomplete="off" placeholder="0x…">
       </div>
-      <label class="check"><input type="checkbox" id="confirm"><span>This address matches the one in my own terminal. <span class="warn">If someone sent you this link, stop: approving their agent lets them trade your account.</span></span></label>
+      <div class="verify" id="verify" hidden>
+        <p>You are approving this agent on <strong class="good" id="verify-network"></strong>:</p>
+        <code id="verify-agent"></code>
+      </div>
+      <label class="check"><input type="checkbox" id="confirm"><span>Every character of this address matches the one in my own terminal. <span class="warn">If someone sent you this link, stop: approving their agent lets them trade your account.</span></span></label>
       <div class="row">
         <button class="primary" id="approve-agent" disabled>Sign agent approval</button>
         <label>Valid for <select id="days"><option value="30">30 days</option><option value="90" selected>90 days</option><option value="179">179 days</option></select></label>
@@ -143,7 +149,7 @@
       <h2 id="revoke-title">Revoke at any time</h2>
       <p>Setting the fee to 0% removes the approval. The bot then stops opening positions. It can still close them, without our fee.</p>
       <button id="revoke-builder" disabled>Revoke fee (sign 0%)</button>
-      <p>To remove the agent, open the API page on <a href="https://app.hyperliquid.xyz/API" rel="noopener noreferrer">app.hyperliquid.xyz</a> and remove <code>hypertape-copy</code>.</p>
+      <p>To remove the agent, open the API page on <a id="api-link" href="https://app.hyperliquid.xyz/API" rel="noopener noreferrer">app.hyperliquid.xyz</a> and remove <code>hypertape-copy</code>.</p>
     </section>
 
     <section aria-labelledby="next-title">
@@ -184,7 +190,8 @@ const PRIMARY = {
   approveBuilderFee: "HyperliquidTransaction:ApproveBuilderFee",
 };
 const isAddress = (value) => /^0x[0-9a-fA-F]{40}$/.test(value);
-const looksLikeKey = (value) => /(^|[^0-9a-fA-F])(0x)?[0-9a-fA-F]{64}($|[^0-9a-fA-F])/i.test(value) || value.trim().split(/\s+/).length >= 12;
+// Anything longer than an address, or several words, could be a secret.
+const looksLikeKey = (value) => /[0-9a-fA-F]{41,}/.test(value) || value.trim().split(/\s+/).length >= 3;
 
 function agentAction(agent, days, network, chainId, nonce) {
   // Named, because Hyperliquid lists only named agents, and the bot checks that list.
@@ -221,10 +228,12 @@ function splitSignature(hex) {
 }
 // payloads:end
 
+const NETWORK_NAME = { mainnet: "Mainnet", testnet: "Testnet" };
+const APP = { mainnet: "app.hyperliquid.xyz", testnet: "app.hyperliquid-testnet.xyz" };
 const API = { mainnet: "https://api.hyperliquid.xyz", testnet: "https://api.hyperliquid-testnet.xyz" };
 const $ = (id) => document.getElementById(id);
 const providers = new Map();
-let provider = null, account = null, busy = false, lastNonce = 0;
+let provider = null, account = null, confirmed = null, busy = false, lastNonce = 0;
 
 function say(text, tone = "") { $("message").textContent = text; $("message").className = tone; }
 function agent() { return $("agent").value.trim(); }
@@ -232,15 +241,23 @@ function agent() { return $("agent").value.trim(); }
 function render() {
   const framed = window.top !== window.self;
   const ready = Boolean(account) && !busy && !framed;
-  $("approve-agent").disabled = !(ready && isAddress(agent()) && $("confirm").checked);
+  for (const id of ["network", "agent", "confirm", "days"]) $(id).disabled = busy;
+  for (const button of $("wallets").children) button.disabled = busy;
+  if (!isAddress(agent())) $("confirm").disabled = true;
+  $("verify").hidden = !isAddress(agent());
+  $("verify-agent").textContent = isAddress(agent()) ? agent() : "";
+  $("verify-network").textContent = NETWORK_NAME[$("network").value];
+  $("api-link").textContent = APP[$("network").value];
+  $("api-link").href = `https://${APP[$("network").value]}/API`;
+  $("approve-agent").disabled = !(ready && isAddress(agent()) && $("confirm").checked && confirmed === agent());
   $("approve-builder").disabled = $("revoke-builder").disabled = !ready;
   $("account-row").hidden = !account;
   $("account").textContent = account || "";
   if (framed) say("Open this page directly. It does not work inside another site.", "bad");
 }
 
-async function post(path, body) {
-  const response = await fetch(API[$("network").value] + path, {
+async function post(network, path, body) {
+  const response = await fetch(API[network] + path, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
   if (!response.ok) throw new Error(`Hyperliquid answered with HTTP ${response.status}. Try again in a minute.`);
@@ -255,8 +272,8 @@ async function refresh() {
   const who = account, network = $("network").value;
   try {
     const [agents, fee] = await Promise.all([
-      post("/info", { type: "extraAgents", user: who }),
-      post("/info", { type: "maxBuilderFee", user: who, builder: BUILDER.toLowerCase() }),
+      post(network, "/info", { type: "extraAgents", user: who }),
+      post(network, "/info", { type: "maxBuilderFee", user: who, builder: BUILDER.toLowerCase() }),
     ]);
     if (who !== account || network !== $("network").value) return;
     const found = agents.find((item) => item.address.toLowerCase() === agent().toLowerCase() && item.validUntil > Date.now());
@@ -286,22 +303,37 @@ async function connect(candidate) {
   }
 }
 
-async function submit(build, success) {
+// Everything that is about to be signed, read once. Later code uses only this copy.
+function snapshot() {
+  return { signer: account, provider, network: $("network").value, agent: agent(), confirmed, days: Number($("days").value) };
+}
+function unchanged(job) {
+  const current = snapshot();
+  if (Object.keys(job).some((key) => job[key] !== current[key])) throw new Error("Something on this page or in your wallet changed. Nothing was sent. Check the details and start again.");
+}
+
+async function submit(build, success, needsAgent = false) {
   if (busy) return;
+  const job = Object.freeze(snapshot());
+  if (!job.signer || !job.provider) return;
+  if (needsAgent && (!isAddress(job.agent) || !$("confirm").checked || job.confirmed !== job.agent || job.agent.toLowerCase() === job.signer)) {
+    say("Check the agent address and confirm it again.", "bad");
+    return;
+  }
   busy = true; render();
   try {
     say("Check the details in your wallet, then sign.");
-    const signer = account, network = $("network").value;
     // Wallets require the signing domain to match their current chain. Hyperliquid accepts any chain here.
-    const chainId = parseInt(await provider.request({ method: "eth_chainId" }), 16);
+    const chainId = parseInt(await job.provider.request({ method: "eth_chainId" }), 16);
+    unchanged(job);
     const nonce = lastNonce = Math.max(Date.now(), lastNonce + 1);
-    const action = build(network, chainId, nonce);
-    const signature = await provider.request({
-      method: "eth_signTypedData_v4", params: [signer, JSON.stringify(typedData(action))],
+    const action = build(job, chainId, nonce);
+    const signature = await job.provider.request({
+      method: "eth_signTypedData_v4", params: [job.signer, JSON.stringify(typedData(action))],
     });
-    if (signer !== account || network !== $("network").value) throw new Error("The account or network changed. Nothing was sent.");
+    unchanged(job);
     say("Sending to Hyperliquid…");
-    const answer = await post("/exchange", { action, nonce, signature: splitSignature(signature), vaultAddress: null });
+    const answer = await post(job.network, "/exchange", { action, nonce, signature: splitSignature(signature), vaultAddress: null });
     if (answer.status !== "ok") throw new Error(explain(String(answer.response)));
     say(success, "good");
   } catch (error) {
@@ -334,23 +366,26 @@ function showWallets() {
     button.addEventListener("click", () => connect(candidate));
     box.append(button);
   }
+  render();
 }
 
-function checkAgentInput() {
-  const value = agent();
-  $("confirm").checked = false;
+// Runs on every keystroke and paste, so a pasted secret is gone before anything can use it.
+function agentTyped() {
+  const value = $("agent").value;
+  $("confirm").checked = false; confirmed = null;
   if (looksLikeKey(value)) {
     $("agent").value = "";
     say("That looks like a private key or a seed phrase. It was cleared and not sent anywhere. Enter only the public agent address.", "bad");
-  } else if (value && !isAddress(value)) {
-    say("The agent address must be 0x followed by 40 hex digits.", "warn");
-  } else if (value && value.toLowerCase() === account) {
+  } else if (isAddress(agent()) && agent().toLowerCase() === account) {
     $("agent").value = "";
     say("That is your main account. Enter the agent address from your terminal.", "bad");
   } else {
     say("");
   }
   render();
+}
+function agentEntered() {
+  if (agent() && !isAddress(agent())) say("The agent address must be 0x followed by 40 hex digits.", "warn");
   refresh();
 }
 
@@ -364,20 +399,18 @@ if (isAddress(given)) {
   say("The agent address in this link is not valid. Copy the link from your terminal again.", "bad");
 }
 
-$("agent").addEventListener("change", checkAgentInput);
-$("agent").addEventListener("input", render);
-$("confirm").addEventListener("change", render);
-$("network").addEventListener("change", () => { say(""); refresh(); });
-$("approve-agent").addEventListener("click", () => {
-  if (agent().toLowerCase() === account) { checkAgentInput(); return; }
-  submit((network, chain, nonce) => agentAction(agent(), Number($("days").value), network, chain, nonce),
-    "The agent is approved. Continue with step 2.");
-});
+$("agent").addEventListener("input", agentTyped);
+$("agent").addEventListener("change", agentEntered);
+$("confirm").addEventListener("change", () => { confirmed = $("confirm").checked ? agent() : null; render(); });
+$("network").addEventListener("change", () => { $("confirm").checked = false; confirmed = null; say(""); render(); refresh(); });
+$("approve-agent").addEventListener("click", () => submit(
+  (job, chain, nonce) => agentAction(job.agent, job.days, job.network, chain, nonce),
+  "The agent is approved. Continue with step 2.", true));
 $("approve-builder").addEventListener("click", () => submit(
-  (network, chain, nonce) => builderAction(MAX_FEE_RATE, network, chain, nonce),
+  (job, chain, nonce) => builderAction(MAX_FEE_RATE, job.network, chain, nonce),
   "The 0.03% builder fee is approved. You can go back to your terminal."));
 $("revoke-builder").addEventListener("click", () => submit(
-  (network, chain, nonce) => builderAction("0%", network, chain, nonce),
+  (job, chain, nonce) => builderAction("0%", job.network, chain, nonce),
   "The builder fee is revoked. The bot will not open new positions."));
 
 window.addEventListener("eip6963:announceProvider", ({ detail }) => {

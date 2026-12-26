@@ -6,15 +6,18 @@ import urllib.error
 import urllib.request
 from collections import deque
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
 
 from .constants import API_URLS
 
+PAGE = 500  # a shorter page of history is the last one
 MAX_RESPONSE = 20 * 1024 * 1024
-UNIFIED_MODES = {"unifiedAccount", "portfolioMargin"}
-STANDARD_MODES = {"default", "disabled", "dexAbstraction"}
+UNIFIED = "unifiedAccount"
+PORTFOLIO = "portfolioMargin"
+KNOWN_MODES = {UNIFIED, PORTFOLIO, "default", "disabled", "dexAbstraction"}
 WEIGHTS = {"allMids": 2, "clearinghouseState": 2, "spotClearinghouseState": 2, "orderStatus": 2}
 
 
@@ -77,6 +80,7 @@ class Account:
     equity_high: Decimal
     notional: Decimal
     positions: dict[str, Position] = field(default_factory=dict)
+    problem: str | None = None  # why the equity is not known. It is zero then, which stops all scaling
 
     def size(self, coin: str) -> Decimal:
         position = self.positions.get(coin)
@@ -111,20 +115,31 @@ def wire(value: Decimal) -> str:
 
 
 class WeightBudget:
-    """Client-side cap on info request weight. Hyperliquid allows 1,200 per minute per IP."""
+    """Local cap on request weight, below Hyperliquid's 1,200 per minute per IP.
 
-    def __init__(self, per_minute: int = 600, clock: Callable[[], float] = time.monotonic):
-        self.per_minute = per_minute
+    Routine reads stop at total - reserve. Exits, order lookups and cancels may use the reserve.
+    """
+
+    def __init__(self, total: int = 1000, reserve: int = 250, clock: Callable[[], float] = time.monotonic):
+        self.total = total
+        self.reserve = reserve
         self.clock = clock
         self._spent: deque[tuple[float, int]] = deque()
 
-    def spend(self, weight: int) -> None:
+    def used(self) -> int:
         now = self.clock()
         while self._spent and self._spent[0][0] <= now - 60:
             self._spent.popleft()
-        if sum(w for _, w in self._spent) + weight > self.per_minute:
+        return sum(weight for _, weight in self._spent)
+
+    def spend(self, weight: int, urgent: bool = False) -> None:
+        if self.used() + weight > self.total - (0 if urgent else self.reserve):
             raise ApiError("Local API weight budget is used up")
-        self._spent.append((now, weight))
+        self.charge(weight)
+
+    def charge(self, weight: int) -> None:
+        """Count weight that is only known after the fact, or that must never be refused."""
+        self._spent.append((self.clock(), weight))
 
 
 class InfoClient:
@@ -133,11 +148,21 @@ class InfoClient:
     def __init__(self, network: str, post: Callable[[str, dict], Any] = http_json, budget: WeightBudget | None = None):
         self.url = API_URLS[network] + "/info"
         self._post = post
-        self._budget = budget or WeightBudget()
+        self.budget = budget or WeightBudget()
+        self._urgent = False
         self._modes: dict[str, tuple[float, str]] = {}
 
+    @contextmanager
+    def urgent(self):
+        """Let exits, lookups and cancels use the reserved part of the budget."""
+        before, self._urgent = self._urgent, True
+        try:
+            yield
+        finally:
+            self._urgent = before
+
     def query(self, kind: str, **params) -> Any:
-        self._budget.spend(WEIGHTS.get(kind, 20))
+        self.budget.spend(WEIGHTS.get(kind, 20), self._urgent)
         return self._post(self.url, {"type": kind, **params})
 
     def _expect(self, kind: str, shape: type, **params) -> Any:
@@ -173,22 +198,23 @@ class InfoClient:
         except (KeyError, TypeError, ValueError):
             raise ApiError("Unexpected meta response") from None
 
-    def _mode(self, user: str) -> str:
+    def _mode(self, user: str, fresh: bool = False) -> str:
         cached = self._modes.get(user)
-        if cached and time.monotonic() - cached[0] < self.MODE_TTL:
+        if cached and not fresh and time.monotonic() - cached[0] < self.MODE_TTL:
             return cached[1]
         mode = self.query("userAbstraction", user=user)
-        if not isinstance(mode, str) or mode not in UNIFIED_MODES | STANDARD_MODES:
+        if not isinstance(mode, str) or mode not in KNOWN_MODES:
             raise ApiError("Unknown account mode")
         self._modes[user] = (time.monotonic(), mode)
         return mode
 
-    def account(self, user: str) -> Account:
-        """Read positions and equity.
+    def account(self, user: str, verify: bool = False) -> Account:
+        """Read positions and equity. Use verify=True before equity scales an order.
 
-        In unified and portfolio-margin accounts the perps accountValue is not meaningful: it is
-        often zero for a funded wallet. Equity comes from the spot USDC balance there. Whether that
-        balance includes unrealized PnL is not documented, so both bounds are kept.
+        In unified accounts the perps accountValue is not meaningful: it is often zero for a funded
+        wallet. Equity comes from the spot USDC balance there. Whether that balance includes
+        unrealized PnL is not documented, so both bounds are kept. verify reads the mode again after
+        the balances and rejects the result if the mode was not the one used.
         """
         mode = self._mode(user)
         raw = self._expect("clearinghouseState", dict, user=user)
@@ -197,11 +223,12 @@ class InfoClient:
             summary, rows = raw["marginSummary"], raw["assetPositions"]
             if not isinstance(rows, list):
                 raise TypeError
-            positions, unrealized = {}, Decimal(0)
+            positions, unrealized, listed = {}, Decimal(0), Decimal(0)
             for row in rows:
                 item = row["position"]
                 size = to_decimal(item["szi"], "szi")
                 unrealized += to_decimal(item["unrealizedPnl"], "unrealizedPnl")
+                listed += abs(to_decimal(item["positionValue"], "positionValue"))
                 if size:
                     if item["coin"] in positions:
                         raise TypeError
@@ -212,19 +239,28 @@ class InfoClient:
             low = high = to_decimal(summary["accountValue"], "accountValue")
         except (KeyError, TypeError, ValueError):
             raise ApiError("Unexpected clearinghouseState response") from None
-        if mode in UNIFIED_MODES:
+        if abs(notional - listed) > max(Decimal(1), notional / 1000):
+            raise ApiError("Account positions do not add up to the reported total")
+        problem = None
+        if mode == UNIFIED:
             cash = self._spot_usdc(user)
-            low, high = sorted((cash, cash + unrealized))
-        return Account(time_ms, low, high, notional, positions)
+            if cash is None:
+                problem = "the unified account shows no USDC balance"
+            low, high = sorted((cash, cash + unrealized)) if cash and cash > 0 else (Decimal(0), Decimal(0))
+        elif mode == PORTFOLIO:
+            low = high = Decimal(0)
+            problem = "portfolio margin is not supported, because its equity spans several assets"
+        if verify and self._mode(user, fresh=True) != mode:
+            raise ApiError("The account mode just changed. Reading it again next time")
+        return Account(time_ms, low, high, notional, positions, problem)
 
-    def _spot_usdc(self, user: str) -> Decimal:
+    def _spot_usdc(self, user: str) -> Decimal | None:
         balances = self._expect("spotClearinghouseState", dict, user=user).get("balances")
-        if not isinstance(balances, list):
-            raise ApiError("Unexpected spotClearinghouseState response")
         try:
-            return sum((to_decimal(b["total"], "total") for b in balances if b["coin"] == "USDC"), Decimal(0))
+            found = [to_decimal(b["total"], "total") for b in balances if b["coin"] == "USDC"]
         except (KeyError, TypeError):
             raise ApiError("Unexpected spotClearinghouseState response") from None
+        return found[0] if len(found) == 1 else None
 
     def agents(self, user: str) -> dict[str, int]:
         """Approved named agents and when each one expires, in milliseconds."""
@@ -240,17 +276,52 @@ class InfoClient:
             raise ApiError("Unexpected maxBuilderFee response")
         return value
 
-    def taker_rate(self, user: str) -> Decimal:
-        rate = to_decimal(self._expect("userFees", dict, user=user).get("userCrossRate"), "userCrossRate")
-        if not 0 <= rate < Decimal("0.01"):
-            raise ApiError("Implausible taker fee")
-        return rate
-
     def order_status(self, user: str, cloid: str) -> dict:
         return self._expect("orderStatus", dict, user=user, oid=cloid)
 
+    def _history(self, kind: str, key: Callable[[dict], str], start_ms: int, **params) -> list[dict]:
+        """Read a time range to its end. Pages overlap by one timestamp, so entries are deduplicated."""
+        seen: dict[str, dict] = {}
+        for _ in range(20):
+            page = self._expect(kind, list, startTime=start_ms, **params)
+            self.budget.charge(len(page) // 20)
+            before = len(seen)
+            try:
+                for row in page:
+                    seen.setdefault(key(row), row)
+                last = max((int(row["time"]) for row in page), default=start_ms)
+            except (KeyError, TypeError, ValueError):
+                raise ApiError(f"Unexpected {kind} response") from None
+            if len(page) < PAGE:
+                return list(seen.values())
+            if len(seen) == before or last < start_ms:
+                break
+            start_ms = last
+        raise ApiError(f"Could not read all of {kind}")
+
     def fills_since(self, user: str, start_ms: int) -> list[dict]:
-        return self._expect("userFillsByTime", list, user=user, startTime=start_ms)
+        """Every fill since a time, oldest first, in execution order."""
+        return self._history("userFillsByTime", lambda f: f"{f['tid']}:{f['oid']}", start_ms, user=user)
+
+    def funding_since(self, user: str, start_ms: int) -> list[dict]:
+        return self._history("userFunding", lambda f: f"{f['time']}:{f['delta']['coin']}", start_ms, user=user)
+
+    def funding_rates(self, coin: str, start_ms: int) -> list[dict]:
+        return self._history("fundingHistory", lambda f: str(f["time"]), start_ms, coin=coin)
+
+    def price_at(self, coin: str, time_ms: int) -> Decimal:
+        """The price at a full minute: that minute's open, or the last close shortly before it."""
+        request = {"coin": coin, "interval": "1m", "startTime": time_ms - 3_600_000, "endTime": time_ms}
+        rows = self._expect("candleSnapshot", list, req=request)
+        try:
+            for row in sorted(rows, key=lambda item: int(item["t"]), reverse=True):
+                if int(row["t"]) == time_ms:
+                    return to_decimal(row["o"], "open")
+                if int(row["t"]) < time_ms:
+                    return to_decimal(row["c"], "close")
+        except (KeyError, TypeError, ValueError):
+            raise ApiError("Unexpected candleSnapshot response") from None
+        raise ApiError(f"No {coin} price at 00:00 UTC")
 
     def open_orders(self, user: str) -> list[dict]:
         return self._expect("frontendOpenOrders", list, user=user)

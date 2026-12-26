@@ -8,10 +8,11 @@ from hypertape_copy.config import Config, Limits
 from hypertape_copy.engine import Engine
 from hypertape_copy.execution import DryRunExecutor, LiveExecutor
 from hypertape_copy.feed import Feed
+from hypertape_copy.journal import Journal, PaperJournal
 from hypertape_copy.redact import Secret
 from hypertape_copy.risk import RiskGate
 from hypertape_copy.signing import Signer, address_from_key
-from hypertape_copy.state import State
+from hypertape_copy.state import State, day_start
 
 ACCOUNT = "0x" + "aa" * 20
 LEADER = "0x" + "bb" * 20
@@ -42,9 +43,30 @@ class World:
         self.reject = None
         self.fill_ratio = D(1)
         self.leverage = {}
+        self.funding = []
+        self.funding_rates = {}
+        self.midnight = {}  # price per coin at 00:00 UTC, if it differs from the current one
+        self.hide_fills = False  # the fill list lags behind the account
+        self.frozen_account = None  # the account snapshot lags behind the fills
+        self.on_post = None  # called with every request body before it is handled
         self.styles = {LEADER: "swing", LEADER2: "intraday"}
 
     def set(self, user, coin, size):
+        """Change a position. On the bot's account this is a manual trade, so it appears as a fill."""
+        held = self.positions[user].get(coin, D(0))
+        if user == ACCOUNT and D(size) != held:
+            self.add_fill(coin, D(size) - held, self.mids[coin], D(0), None, 900_000 + len(self.fills))
+        self.put(user, coin, size)
+
+    def add_fill(self, coin, change, price, fee, cloid, oid):
+        row = {
+            "coin": coin, "oid": oid, "tid": len(self.fills) + 1, "sz": str(abs(change)), "px": str(price),
+            "side": "B" if change > 0 else "A", "time": self.now, "fee": str(fee),
+            "startPosition": str(self.positions[ACCOUNT].get(coin, D(0))),
+        }  # fmt: skip
+        self.fills.append({**row, "cloid": cloid} if cloid else row)
+
+    def put(self, user, coin, size):
         if D(size):
             self.positions[user][coin] = D(size)
         else:
@@ -57,6 +79,8 @@ class World:
         self.now += int(seconds * 1000)
 
     def post(self, url, body):
+        if self.on_post:
+            self.on_post(body)
         if url.endswith("/exchange"):
             return self.exchange(body)
         kind, user = body["type"], body.get("user")
@@ -74,11 +98,14 @@ class World:
         return self.modes.get(user, "default")
 
     def info_clearinghouseState(self, user, body):
+        if user == ACCOUNT and self.frozen_account:
+            return self.frozen_account
         rows = [
             {
                 "type": "oneWay",
                 "position": {
                     "coin": coin, "szi": str(size), "entryPx": str(self.mids[coin]), "unrealizedPnl": "0.0",
+                    "positionValue": str(abs(size) * self.mids[coin]),
                     "leverage": {"type": "isolated", "value": self.leverage.get(coin, 3)},
                 },
             }
@@ -108,7 +135,22 @@ class World:
         return {"status": "order", "order": order} if order else {"status": "unknownOid"}
 
     def info_userFillsByTime(self, user, body):
-        return [fill for fill in self.fills if fill["time"] >= body["startTime"]]
+        return [] if self.hide_fills else [fill for fill in self.fills if fill["time"] >= body["startTime"]]
+
+    def info_userFunding(self, user, body):
+        return [row for row in self.funding if row["time"] >= body["startTime"]]
+
+    def info_fundingHistory(self, user, body):
+        return [r for r in self.funding_rates.get(body["coin"], []) if r["time"] >= body["startTime"]]
+
+    def info_candleSnapshot(self, user, body):
+        coin, at = body["req"]["coin"], day_start(self.now)
+        price = str(self.midnight.get(coin, self.mids[coin]))
+        return [{"t": at, "T": at + 59_999, "o": price, "c": "1", "h": price, "l": "1"}]
+
+    def pay_funding(self, coin, usdc, size, time_ms=None):
+        delta = {"type": "funding", "coin": coin, "usdc": str(usdc), "szi": str(size), "fundingRate": "0.0001"}
+        self.funding.append({"time": time_ms or self.now, "hash": "0x0", "delta": delta})
 
     def exchange(self, body):
         self.sent.append(body)
@@ -121,6 +163,7 @@ class World:
             return {"status": "ok", "response": {"type": "cancel", "data": {"statuses": ["success"] * len(gone)}}}
         if self.fail == "before":
             raise ApiError("timeout")
+        self.builder_tag = action.get("builder", {}).get("f", 0)
         status = self.fill(action["orders"][0])
         if self.fail == "after":
             raise ApiError("timeout")
@@ -137,11 +180,16 @@ class World:
         held = self.positions[ACCOUNT].get(coin, D(0))
         if order["r"]:
             assert held * change < 0 and abs(change) <= abs(held), "a reduce-only order would open a position"
-        self.set(ACCOUNT, coin, held + change)
         oid = len(self.orders) + 1
-        row = {"coin": coin, "oid": oid, "origSz": str(size), "sz": str(size - done), "cloid": order["c"]}
+        if done:
+            fee = done * price * (D("0.00045") + D(self.builder_tag) / 100_000)
+            self.add_fill(coin, change, price, fee, order["c"], oid)
+            self.put(ACCOUNT, coin, held + change)
+        row = {
+            "coin": coin, "oid": oid, "origSz": str(size), "sz": str(size - done), "cloid": order["c"],
+            "side": "B" if order["b"] else "A", "timestamp": self.now, "limitPx": order["p"],
+        }  # fmt: skip
         self.orders[order["c"]] = {"order": row, "status": "filled", "statusTimestamp": self.now}
-        self.fills.append({"coin": coin, "oid": oid, "sz": str(done), "px": str(price), "time": self.now})
         return {"filled": {"totalSz": str(done), "avgPx": str(price), "oid": oid}}
 
     def feed(self, url):
@@ -160,22 +208,26 @@ class Bot:
         self.world, self.live, self.approvals = world, live, approvals
         self.config = Config(
             path=tmp_path / "config.toml", mode="live" if live else "dry-run", account_address=ACCOUNT,
-            agent_private_key=Secret(AGENT_KEY), state_dir=tmp_path, limits=Limits(**(limits or {})), **settings,
+            agent_address=AGENT, limits=Limits(**(limits or {})), **settings,
         )  # fmt: skip
         self.start()
 
     def start(self):
         world, config = self.world, self.config
-        self.state = State(config.state_dir / "bot.sqlite", "test", world.clock)
-        self.gate = RiskGate(config.limits, self.state, config.kill_file)
+        self.state = State(config.path.parent / "bot.sqlite", "test", world.clock)
+        self.gate = RiskGate(config.limits, self.state)
         self.info = InfoClient("mainnet", world.post, WeightBudget(10**9))
         if self.live:
-            signer = Signer(config.agent_private_key, True)
-            self.executor = LiveExecutor(config, self.state, self.gate, self.info, signer, post=world.post)
+            signer = Signer(Secret(AGENT_KEY), True)
+            self.executor = LiveExecutor(config, self.state, self.gate, self.info, signer, world.post)
+            self.journal = Journal(self.state, self.info, ACCOUNT)
         else:
             self.executor = DryRunExecutor(config, self.state, self.gate)
+            self.journal = PaperJournal(self.state, self.info)
         feed = Feed(config.feed_url, world.feed, lambda: world.now / 1000)
-        self.engine = Engine(config, self.state, self.gate, self.executor, self.info, feed, self.approvals)
+        self.engine = Engine(
+            config, self.state, self.gate, self.executor, self.info, self.journal, feed, self.approvals, world.step
+        )
 
     def restart(self):
         self.state.close()
@@ -185,6 +237,13 @@ class Bot:
         for _ in range(times):
             self.world.step(seconds)
             self.engine.tick()
+
+    def own(self, coin, size, price=None, fee=0):
+        """Give the bot a position directly, as if one of its orders had filled."""
+        state, price = self.state, D(price or self.world.mids[coin])
+        account = state.account_sizes().get(coin, D(0)) + D(size)
+        key = f"test:{state.db.total_changes}"
+        state.book_fill(key, coin, self.world.now, price, D(size), D(size), D(fee), account)
 
     def owned(self, coin="BTC"):
         return self.state.owned_size(coin)

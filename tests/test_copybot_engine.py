@@ -6,7 +6,7 @@ import pytest
 
 from copybot_fakes import ACCOUNT, LEADER, LEADER2, Bot, World
 from hypertape_copy.engine import Halted, advance, flatten
-from hypertape_copy.state import LeaderRow
+from hypertape_copy.state import LeaderRow, kill_file
 
 
 @pytest.fixture
@@ -200,8 +200,6 @@ def test_position_closed_by_hand_is_not_reopened(live, world):
     open_btc(live)
     world.set(ACCOUNT, "BTC", 0)
     count = len(world.order_actions())
-    live.tick()
-    assert live.owned() == D("0.0016")  # one read is not enough
     live.tick(3)
     assert live.owned() == 0 and len(world.order_actions()) == count
 
@@ -228,10 +226,10 @@ def test_ownership_survives_restart(live, world):
 def test_timeout_after_execution_is_resolved_and_not_repeated(live, world):
     live.tick()
     world.set(LEADER, "BTC", "0.16")
-    world.fail = "after"
+    world.fail, world.hide_fills = "after", True
     live.tick()
     assert live.owned() == 0 and "BTC" in live.state.pending()
-    world.fail = None
+    world.fail, world.hide_fills = None, False
     live.restart()  # the intent was saved before sending
     live.tick(3)
     assert live.owned() == D("0.0016") == world.positions[ACCOUNT]["BTC"]
@@ -247,7 +245,7 @@ def test_timeout_before_execution_waits_for_expiry_then_retries(live, world):
     assert world.sent[-1]["expiresAfter"] == live.state.pending()["BTC"].expires_ms
     live.tick(seconds=5)
     assert len(world.order_actions()) == 1  # still possible that the first one lands
-    live.tick(2, seconds=15)
+    live.tick(3, seconds=15)
     first, second = world.order_actions()
     assert first["c"] != second["c"] and live.owned() == D("0.0016")
 
@@ -255,7 +253,7 @@ def test_timeout_before_execution_waits_for_expiry_then_retries(live, world):
 def test_unresolved_order_blocks_that_coin(live, world):
     live.tick()
     world.set(LEADER, "BTC", "0.16")
-    world.fail = "after"
+    world.fail, world.hide_fills = "after", True
     live.tick()
     world.fail = None
     world.broken.add("orderStatus")
@@ -263,16 +261,17 @@ def test_unresolved_order_blocks_that_coin(live, world):
     live.tick(4)
     assert len(world.order_actions()) == 1
     world.broken.clear()
+    world.hide_fills = False
     live.tick(2)
     assert live.owned() == 0 and "BTC" not in world.positions[ACCOUNT]
 
 
 def test_cloid_is_deterministic_and_unique_per_intent(live):
     state = live.state
-    args = ("BTC", 0, True, D("0.0016"), False)
-    assert state.cloid(*args) == state.cloid("BTC", 0, True, D("0.00160"), False)
+    args = ("BTC", 0, True, D("0.0016"), False, live.world.now)
+    assert state.cloid(*args) == state.cloid("BTC", 0, True, D("0.00160"), False, live.world.now)
     assert len(state.cloid(*args)) == 34
-    variants = [("ETH", *args[1:]), ("BTC", 1, *args[2:]), ("BTC", 0, False, *args[3:]), (*args[:3], D(1), False)]
+    variants = [("ETH", *args[1:]), ("BTC", 1, *args[2:]), ("BTC", 0, False, *args[3:]), (*args[:5], 1)]
     assert len({state.cloid(*v) for v in [args, *variants]}) == 5
     intent = state.create_intent("BTC", True, D("0.0016"), D(50000), False, 1000)
     assert intent.cloid == state.cloid(*args)
@@ -280,11 +279,10 @@ def test_cloid_is_deterministic_and_unique_per_intent(live):
     assert live.state.pending()["BTC"].cloid == intent.cloid == live.state.cloid(*args)
 
 
-def test_settling_twice_books_once(live):
-    intent = live.state.create_intent("BTC", True, D(1), D(100), False, 1000)
+def test_booking_a_fill_twice_counts_once(live):
     for _ in range(2):
-        live.state.settle(intent, D(1), D(100), D("0.5"))
-    assert live.owned() == 1 and live.state.totals() == (0, D("0.5"))
+        live.state.book_fill("1:1", "BTC", live.world.now, D(100), D(1), D(1), D("0.5"), D(1))
+    assert live.owned() == 1 and live.state.totals() == (0, D("0.5"), 0)
 
 
 def test_partial_fills_continue_until_the_target(live, world):
@@ -403,7 +401,7 @@ def test_kill_cancels_only_bot_orders_and_keeps_positions(live, world):
     ours = world.order_actions()[0]["c"]
     world.open_orders = [{"coin": "BTC", "cloid": ours}, {"coin": "BTC", "cloid": "0x" + "9" * 32}, {"coin": "ETH"}]
     world.set(LEADER, "BTC", 0)
-    live.config.kill_file.write_text("now")
+    kill_file().write_text("now")
     with pytest.raises(Halted):
         live.tick()
     assert [o.get("cloid") for o in world.open_orders] == ["0x" + "9" * 32, None]
@@ -415,10 +413,10 @@ def test_flatten_closes_bot_size_only_and_does_not_reopen(live, world):
     open_btc(live)
     world.set(ACCOUNT, "BTC", "0.0516")
     world.set(ACCOUNT, "ETH", 3)
-    live.config.kill_file.write_text("now")
-    assert flatten(live.engine, sleep=world.step) == {}
+    kill_file().write_text("now")
+    assert flatten(live.engine) == {}
     assert world.positions[ACCOUNT] == {"BTC": D("0.05"), "ETH": D(3)}
-    live.config.kill_file.unlink()
+    kill_file().unlink()
     live.tick(3)
     assert live.owned() == 0
 
@@ -426,5 +424,5 @@ def test_flatten_closes_bot_size_only_and_does_not_reopen(live, world):
 def test_flatten_reports_what_it_could_not_close(live, world):
     open_btc(live)
     world.reject = "Order must have minimum value of $10."
-    assert flatten(live.engine, sleep=world.step) == {"BTC": D("0.0016")}
+    assert flatten(live.engine) == {"BTC": D("0.0016")}
     assert len(world.order_actions()) == 2

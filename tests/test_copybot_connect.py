@@ -112,3 +112,109 @@ def test_disclosures():
         "never asks for a private key", "not financial advice", "If someone sent you this link, stop",
     ):  # fmt: skip
         assert text in PAGE
+
+
+# The whole script in Node with a small stand-in for the browser
+
+BROWSER = """
+const elements = {}, calls = [], sent = [];
+class Element {
+  constructor() { this.value = this.textContent = ""; this.checked = false; this.children = []; this.listeners = {}; }
+  addEventListener(name, run) { this.listeners[name] = run; }
+  append(child) { this.children.push(child); }
+  fire(name) { return this.listeners[name](); }
+}
+const document = { getElementById: (id) => elements[id] ||= new Element(), createElement: () => new Element() };
+const el = document.getElementById;
+el("network").value = "mainnet"; el("days").value = "90";
+const window = { addEventListener() {}, dispatchEvent() {} }; window.top = window.self = window;
+const location = { search: SEARCH, pathname: "/" }, history = { replaceState() {} };
+const fetch = async (url, options) => {
+  const body = JSON.parse(options.body);
+  if (url.endsWith("/exchange")) sent.push({ url, action: body.action });
+  const answer = url.endsWith("/exchange") ? { status: "ok" } : body.type === "extraAgents" ? [] : 0;
+  return { ok: true, json: async () => answer };
+};
+let during = {};
+window.ethereum = { on(name, run) { this.changed = run; }, request: async ({ method, params }) => {
+  calls.push({ method, params });
+  if (during[method]) during[method]();
+  return { eth_requestAccounts: [MAIN], eth_chainId: "0xa4b1", eth_signTypedData_v4: "0x" + "ab".repeat(64) + "1b" }[method];
+} };
+const MAIN = "0x" + "aa".repeat(20), GOOD = "0x" + "2a".repeat(20), EVIL = "0x" + "66".repeat(20);
+const settle = () => new Promise((done) => setTimeout(done, 5));
+const type = (text) => { el("agent").value = text; el("agent").fire("input"); };
+const confirm = () => { el("confirm").checked = true; el("confirm").fire("change"); };
+const signed = () => calls.filter((c) => c.method === "eth_signTypedData_v4").map((c) => JSON.parse(c.params[1]).message);
+"""
+
+
+def browse(steps: str, search: str = ""):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is not installed")
+    page = SCRIPT.replace('"use strict";', "", 1)
+    code = f"""{BROWSER.replace("SEARCH", json.dumps(search))}
+{page}
+(async () => {{
+  await el("wallets").children[0].fire("click"); await settle();
+  {steps}
+  await settle();
+  console.log(JSON.stringify({{ signed: signed(), sent, message: el("message").textContent, value: el("agent").value,
+    text: el("verify-agent").textContent, net: el("verify-network").textContent, link: el("api-link").href,
+    ready: !el("approve-agent").disabled }}));
+}})();"""
+    return json.loads(subprocess.run([node, "-e", code], capture_output=True, text=True, check=True, timeout=20).stdout)
+
+
+def test_page_signs_and_sends_exactly_the_confirmed_agent():
+    out = browse('type(GOOD); confirm(); el("approve-agent").fire("click");')
+    assert [m["agentAddress"] for m in out["signed"]] == ["0x" + "2a" * 20]
+    assert out["sent"][0]["action"]["agentAddress"] == "0x" + "2a" * 20 and "approved" in out["message"]
+
+
+@pytest.mark.parametrize("moment", ["eth_chainId", "eth_signTypedData_v4"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        'el("agent").value = EVIL', "type(EVIL)", "type(EVIL); confirm()", 'el("days").value = "179"',
+        'el("network").value = "testnet"', "window.ethereum.changed([EVIL])", 'el("agent").value = "0x" + "66".repeat(32)',
+    ],
+)  # fmt: skip
+def test_b11_a_change_while_the_wallet_answers_aborts(moment, change):
+    out = browse(f'type(GOOD); confirm(); during.{moment} = () => {{ {change} }}; el("approve-agent").fire("click");')
+    assert out["sent"] == [] and "changed. Nothing was sent" in out["message"]
+    assert [m["agentAddress"] for m in out["signed"]] == (["0x" + "2a" * 20] if "sign" in moment else [])
+
+
+def test_b11_every_control_is_locked_while_the_wallet_answers():
+    out = browse(
+        "type(GOOD); confirm(); let locked;"
+        'during.eth_chainId = () => { locked = ["network", "agent", "confirm", "days", "approve-agent", '
+        '"approve-builder", "revoke-builder"].map(el).concat(el("wallets").children).every((e) => e.disabled); };'
+        'el("approve-agent").fire("click"); await settle(); el("message").textContent = String(locked);'
+    )
+    assert out["message"] == "true" and out["ready"]
+
+
+@pytest.mark.parametrize("secret", ["66" * 32, "0x" + "66" * 32, "0x" + "66" * 21, "abandon ability able"])
+def test_b11_a_pasted_secret_is_cleared_on_input_and_never_used(secret):
+    out = browse(f'type("{secret}"); confirm(); el("approve-agent").fire("click");')
+    assert out["value"] == out["text"] == "" and out["signed"] == out["sent"] == []
+
+
+def test_b11_an_address_set_without_an_input_event_is_not_confirmed():
+    out = browse('type(GOOD); confirm(); el("agent").value = EVIL; el("approve-agent").fire("click");')
+    assert out["signed"] == [] and "confirm it again" in out["message"]
+
+
+def test_h08_the_full_agent_address_is_shown_in_a_wrapping_block():
+    out = browse("", "?agent=0x" + "2A" * 20)
+    assert out["text"] == "0x" + "2A" * 20 and out["net"] == "Mainnet" and not out["ready"]
+    assert re.search(r"\.verify code \{[^}]*overflow-wrap: anywhere", PAGE)
+
+
+def test_n01_agent_removal_follows_the_network():
+    assert browse("")["link"] == "https://app.hyperliquid.xyz/API"
+    out = browse("type(GOOD);", "?network=testnet")
+    assert out["link"] == "https://app.hyperliquid-testnet.xyz/API" and out["net"] == "Testnet"

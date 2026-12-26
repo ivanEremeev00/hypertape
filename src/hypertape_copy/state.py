@@ -1,12 +1,13 @@
-"""Durable state in SQLite, plus the single-instance lock.
+"""Durable state in SQLite, plus the process locks.
 
-The database records which part of each position belongs to the bot. Every fill, its fee and the
-ownership change are committed in one transaction.
+Every fill of the account is booked once, in exchange order. Bot-owned size, PnL and fees are
+derived from those booked fills only, never from an order reply or a position snapshot.
 """
 
 import hashlib
 import json
 import os
+import pwd
 import secrets
 import sqlite3
 import time
@@ -17,21 +18,35 @@ from decimal import Decimal
 from pathlib import Path
 
 ZERO = Decimal(0)
-LOCK_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "hypertape-copy" / "locks"
+DAY_MS = 86_400_000
+VERSION = 2
+# Client order IDs start with "HTPC". The bot can recognize its own orders even without its database.
+CLOID_PREFIX = "0x48545043"
+# Fixed per OS user. It is not configurable, so another config cannot start with a clean loss history.
+DATA_DIR = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local" / "state" / "hypertape-copy"
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS owned (coin TEXT PRIMARY KEY, szi TEXT NOT NULL, entry_px TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS leader_positions (
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE owned (coin TEXT PRIMARY KEY, szi TEXT NOT NULL, entry_px TEXT NOT NULL);
+CREATE TABLE account_positions (coin TEXT PRIMARY KEY, szi TEXT NOT NULL);
+CREATE TABLE coin_factors (coin TEXT PRIMARY KEY, factor TEXT NOT NULL);
+CREATE TABLE leader_positions (
   leader TEXT NOT NULL, coin TEXT NOT NULL, szi TEXT NOT NULL, baseline TEXT NOT NULL,
   target TEXT NOT NULL, changed_ms INTEGER NOT NULL, PRIMARY KEY (leader, coin));
-CREATE TABLE IF NOT EXISTS intents (
+CREATE TABLE fills (
+  key TEXT PRIMARY KEY, seq INTEGER NOT NULL, coin TEXT NOT NULL, time_ms INTEGER NOT NULL, px TEXT NOT NULL,
+  change TEXT NOT NULL, bot_change TEXT NOT NULL, bot_fee TEXT NOT NULL, owned_after TEXT NOT NULL,
+  account_after TEXT NOT NULL, cloid TEXT);
+CREATE INDEX fills_coin ON fills (coin, seq);
+CREATE TABLE funding (key TEXT PRIMARY KEY, coin TEXT NOT NULL, time_ms INTEGER NOT NULL, amount TEXT NOT NULL);
+CREATE TABLE intents (
   cloid TEXT PRIMARY KEY, seq INTEGER NOT NULL, coin TEXT NOT NULL, is_buy INTEGER NOT NULL,
   size TEXT NOT NULL, limit_px TEXT NOT NULL, reduce_only INTEGER NOT NULL, created_ms INTEGER NOT NULL,
-  expires_ms INTEGER NOT NULL, status TEXT NOT NULL, filled TEXT NOT NULL DEFAULT '0',
-  avg_px TEXT NOT NULL DEFAULT '0', note TEXT NOT NULL DEFAULT '');
-CREATE UNIQUE INDEX IF NOT EXISTS one_pending_per_coin ON intents (coin) WHERE status = 'pending';
-CREATE INDEX IF NOT EXISTS intents_created ON intents (created_ms);
+  expires_ms INTEGER NOT NULL, status TEXT NOT NULL, expected TEXT, filled TEXT NOT NULL DEFAULT '0',
+  note TEXT NOT NULL DEFAULT '');
+CREATE UNIQUE INDEX one_pending_per_coin ON intents (coin) WHERE status = 'pending';
+CREATE TABLE actions (created_ms INTEGER NOT NULL);
+CREATE INDEX actions_created ON actions (created_ms);
 """
 
 
@@ -43,24 +58,33 @@ class AlreadyRunning(StateError):
     pass
 
 
+def kill_file() -> Path:
+    """One stop signal for every bot of this OS user. It needs no config to find or write."""
+    return DATA_DIR / "KILL"
+
+
 @contextmanager
-def instance_lock(*names: str):
-    """Hold exclusive locks for as long as this process trades. The OS drops them on a crash."""
+def file_lock(*names: str, wait_s: float = 0):
+    """Hold exclusive locks. The OS drops them when the process ends or crashes."""
     import fcntl
 
-    LOCK_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    folder = DATA_DIR / "locks"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    deadline = time.monotonic() + wait_s
     handles = []
     try:
         for name in sorted(set(names)):
-            path = LOCK_DIR / (hashlib.sha256(name.encode()).hexdigest()[:32] + ".lock")
+            path = folder / (hashlib.sha256(name.encode()).hexdigest()[:32] + ".lock")
             handle = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
             handles.append(handle)
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                raise AlreadyRunning(
-                    "Another hypertape-copy process already uses this account or state directory"
-                ) from None
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise AlreadyRunning("Another hypertape-copy process already uses this account") from None
+                    time.sleep(0.1)
         yield
     finally:
         for handle in handles:
@@ -75,14 +99,14 @@ class Owned:
 
 @dataclass(frozen=True)
 class LeaderRow:
-    """The leader's size, the part we do not copy, and the bot size that mirrors the rest."""
+    """One leader's size, the part we do not copy, and the size it contributes to our position."""
 
     leader: str
     coin: str
     szi: Decimal = ZERO
     baseline: Decimal = ZERO
     target: Decimal = ZERO
-    changed_ms: int = 0
+    changed_ms: int = 0  # last change that we copied. Zero for a position that is only a baseline
 
 
 @dataclass(frozen=True)
@@ -95,10 +119,17 @@ class Intent:
     reduce_only: bool
     created_ms: int
     expires_ms: int
+    status: str = "pending"
+    expected: Decimal | None = None  # final filled size according to the exchange, once known
+    filled: Decimal = ZERO  # size booked from the fill history
 
 
 def utc_day(now_ms: int) -> str:
     return datetime.fromtimestamp(now_ms / 1000, timezone.utc).strftime("%Y-%m-%d")
+
+
+def day_start(now_ms: int) -> int:
+    return now_ms // DAY_MS * DAY_MS
 
 
 class State:
@@ -110,15 +141,19 @@ class State:
         self.db = sqlite3.connect(path, timeout=30, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA synchronous=FULL")
-        self.db.executescript(SCHEMA)
         with self.transaction():
-            if self.get("state_id") is None:
-                # Part of every client order ID, so a fresh database never reuses an old one.
+            version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            if not self.db.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()[0]:
+                for statement in SCHEMA.split(";\n"):
+                    self.db.execute(statement)
+                self.db.execute(f"PRAGMA user_version = {VERSION}")
                 self.put("state_id", secrets.token_hex(16))
                 self.put("identity", identity)
+            elif version != VERSION:
+                raise StateError(f"{path} was written by another version of the bot")
         if identity and self.get("identity") != identity:
             self.close()
-            raise StateError(f"{path} belongs to another account. Use a different state_dir")
+            raise StateError(f"{path} belongs to another account")
 
     def close(self) -> None:
         self.db.close()
@@ -146,6 +181,17 @@ class State:
     def _number(self, key: str) -> Decimal:
         return Decimal(self.get(key, "0"))
 
+    def _add(self, key: str, amount: Decimal) -> None:
+        self.put(key, self._number(key) + amount)
+
+    def accept_time(self, user: str, time_ms: int) -> bool:
+        """Record the time of an account snapshot. False means it is older than one already used."""
+        with self.transaction():
+            if time_ms < int(self.get(f"seen:{user}", "0")):
+                return False
+            self.put(f"seen:{user}", time_ms)
+            return True
+
     # Bot-owned positions and PnL
 
     def owned(self) -> dict[str, Owned]:
@@ -155,64 +201,114 @@ class State:
         }
 
     def owned_size(self, coin: str) -> Decimal:
-        item = self.owned().get(coin)
-        return item.szi if item else ZERO
+        row = self.db.execute("SELECT szi FROM owned WHERE coin = ?", (coin,)).fetchone()
+        return Decimal(row[0]) if row else ZERO
 
-    def apply_fill(self, coin: str, change: Decimal, price: Decimal, fee: Decimal) -> None:
-        """Move bot-owned size by a signed amount and book realized PnL and fees."""
+    def account_sizes(self) -> dict[str, Decimal]:
+        """Account position per coin after the last booked fill, manual trades included."""
+        return {r["coin"]: Decimal(r["szi"]) for r in self.db.execute("SELECT * FROM account_positions")}
+
+    def set_account_size(self, coin: str, size: Decimal) -> None:
+        if size:
+            self.db.execute("INSERT OR REPLACE INTO account_positions VALUES (?, ?)", (coin, str(size)))
+        else:
+            self.db.execute("DELETE FROM account_positions WHERE coin = ?", (coin,))
+
+    def has_fill(self, key: str) -> bool:
+        return self.db.execute("SELECT 1 FROM fills WHERE key = ?", (key,)).fetchone() is not None
+
+    def book_fill(
+        self, key: str, coin: str, time_ms: int, px: Decimal, change: Decimal, bot_change: Decimal,
+        bot_fee: Decimal, account_after: Decimal, cloid: str | None = None,
+    ) -> None:  # fmt: skip
+        """Book one account fill and the part of it that belongs to the bot. Booking twice does nothing."""
         with self.transaction():
+            if self.has_fill(key):
+                return
             old = self.owned().get(coin, Owned(ZERO, ZERO))
-            new = old.szi + change
+            new = old.szi + bot_change
             closed = ZERO
-            if old.szi * change < 0:
-                closed = min(abs(change), abs(old.szi)) * (1 if old.szi > 0 else -1)
-            realized = closed * (price - old.entry_px)
+            if old.szi * bot_change < 0:
+                closed = min(abs(bot_change), abs(old.szi)) * (1 if old.szi > 0 else -1)
+            realized = closed * (px - old.entry_px)
             if new == 0:
                 entry = ZERO
             elif old.szi * new <= 0:
-                entry = price
+                entry = px
             elif abs(new) > abs(old.szi):
-                entry = (old.entry_px * old.szi + price * change) / new
+                entry = (old.entry_px * old.szi + px * bot_change) / new
             else:
                 entry = old.entry_px
-            self.put("realized", self._number("realized") + realized)
-            self.put("fees", self._number("fees") + fee)
+            self._add("realized", realized)
+            self._add("fees", bot_fee)
+            if time_ms < int(self.get("day_ms", "0")):
+                self.put("day_ms", 0)  # it belongs to an earlier day, so today's start must be computed again
             if new:
                 self.db.execute("INSERT OR REPLACE INTO owned VALUES (?, ?, ?)", (coin, str(new), str(entry)))
             else:
                 self.db.execute("DELETE FROM owned WHERE coin = ?", (coin,))
+            self.set_account_size(coin, account_after)
+            seq = self.db.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM fills").fetchone()[0]
+            row = (key, seq, coin, time_ms, *map(str, (px, change, bot_change, bot_fee, new, account_after)), cloid)
+            self.db.execute("INSERT INTO fills VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
+            if cloid:
+                filled = self.db.execute("SELECT filled FROM intents WHERE cloid = ?", (cloid,)).fetchone()
+                if filled:
+                    total = Decimal(filled[0]) + abs(change)
+                    self.db.execute("UPDATE intents SET filled = ? WHERE cloid = ?", (str(total), cloid))
 
-    def totals(self) -> tuple[Decimal, Decimal]:
-        return self._number("realized"), self._number("fees")
+    def last_fill(self, coin: str, time_ms: int) -> tuple[Decimal, Decimal]:
+        """Bot-owned size at a past moment, and the price of the last fill before it."""
+        row = self.db.execute(
+            "SELECT owned_after, px FROM fills WHERE coin = ? AND time_ms <= ? ORDER BY seq DESC LIMIT 1",
+            (coin, time_ms),
+        ).fetchone()
+        return (Decimal(row[0]), Decimal(row[1])) if row else (ZERO, ZERO)
+
+    def book_funding(self, key: str, coin: str, time_ms: int, amount: Decimal) -> None:
+        with self.transaction():
+            added = self.db.execute(
+                "INSERT OR IGNORE INTO funding VALUES (?, ?, ?, ?)", (key, coin, time_ms, str(amount))
+            )
+            if added.rowcount:
+                self._add("funding", amount)
+                if time_ms < int(self.get("day_ms", "0")):
+                    self._add("day_value", amount)
+
+    def totals(self) -> tuple[Decimal, Decimal, Decimal]:
+        """All-time realized PnL, fees paid and funding received."""
+        return self._number("realized"), self._number("fees"), self._number("funding")
+
+    def value(self, prices: dict[str, Decimal]) -> Decimal | None:
+        owned = self.owned()
+        if any(coin not in prices for coin in owned):
+            return None
+        realized, fees, funding = self.totals()
+        return realized - fees + funding + sum((o.szi * (prices[c] - o.entry_px) for c, o in owned.items()), ZERO)
+
+    def day_is_current(self) -> bool:
+        return self.get("day_ms") == str(day_start(self.clock_ms()))
+
+    def open_day(self, day_ms: int, value: Decimal) -> None:
+        """Set the value at 00:00 UTC, from which today's PnL is measured."""
+        with self.transaction():
+            self.put("day_ms", day_ms)
+            self.put("day_value", value)
+            self.put("last_value", value)
 
     def mark(self, mids: dict[str, Decimal]) -> Decimal | None:
-        """Update today's PnL, unrealized and fees included. None means a price is missing.
-
-        A new UTC day starts from the last saved value rather than the current one. Losses made
-        while the bot was offline across midnight therefore count toward today.
-        """
+        """Today's PnL with unrealized PnL, fees and funding. None means it cannot be known now."""
         with self.transaction():
-            owned = self.owned()
-            if any(coin not in mids for coin in owned):
+            value = self.value(mids) if self.day_is_current() else None
+            if value is None:
                 return None
-            unrealized = sum((o.szi * (mids[c] - o.entry_px) for c, o in owned.items()), ZERO)
-            realized, fees = self.totals()
-            value = realized - fees + unrealized
-            now = self.clock_ms()
-            day = utc_day(now)
-            if self.get("day") != day:
-                self.put("day", day)
-                self.put("day_start", self.get("last_value", "0"))
             self.put("last_value", value)
-            self.put("last_unrealized", unrealized)
-            self.put("last_mark_ms", now)
-            return value - self._number("day_start")
+            self.put("last_mark_ms", self.clock_ms())
+            return value - self._number("day_value")
 
-    def daily_pnl(self) -> Decimal:
-        """Today's PnL as of the last mark. Zero if today has no mark yet."""
-        if self.get("day") != utc_day(self.clock_ms()):
-            return ZERO
-        return self._number("last_value") - self._number("day_start")
+    def daily_pnl(self) -> Decimal | None:
+        """Today's PnL as of the last mark, or None before today's first pass."""
+        return self._number("last_value") - self._number("day_value") if self.day_is_current() else None
 
     # Halt latch
 
@@ -226,24 +322,27 @@ class State:
                 return False
             self.put("halt", reason)
             self.put("halt_detail", detail)
-            self.put("halt_ms", self.clock_ms())
             return True
 
     def clear_halt(self) -> None:
         self.put("halt", "")
 
-    # Leader tracking
+    # Leader contributions and the combined target
 
     def leader_rows(self) -> dict[tuple[str, str], LeaderRow]:
         return {
             (r["leader"], r["coin"]): LeaderRow(
                 r["leader"], r["coin"], *(Decimal(r[k]) for k in ("szi", "baseline", "target")), r["changed_ms"]
             )
-            for r in self.db.execute("SELECT * FROM leader_positions")
+            for r in self.db.execute("SELECT * FROM leader_positions ORDER BY leader, coin")
         }
 
+    def contributors(self, coin: str) -> list[LeaderRow]:
+        """Leaders behind the current target, and those whose copied exit is still being worked."""
+        return [r for r in self.leader_rows().values() if r.coin == coin and (r.target or r.changed_ms)]
+
     def save_leader_row(self, row: LeaderRow) -> None:
-        if row.szi == 0 and row.target == 0:
+        if not row.szi and not row.target and not row.changed_ms:
             self.db.execute("DELETE FROM leader_positions WHERE leader = ? AND coin = ?", (row.leader, row.coin))
             return
         self.db.execute(
@@ -251,71 +350,111 @@ class State:
             (row.leader, row.coin, str(row.szi), str(row.baseline), str(row.target), row.changed_ms),
         )
 
-    def target(self, coin: str) -> Decimal:
+    def net(self, coin: str) -> Decimal:
+        """The plain sum of what every leader contributes. Order cannot matter."""
         return sum((row.target for row in self.leader_rows().values() if row.coin == coin), ZERO)
 
+    def factor(self, coin: str) -> Decimal:
+        row = self.db.execute("SELECT factor FROM coin_factors WHERE coin = ?", (coin,)).fetchone()
+        return Decimal(row[0]) if row else Decimal(1)
+
+    def set_factor(self, coin: str, factor: Decimal) -> None:
+        self.db.execute("INSERT OR REPLACE INTO coin_factors VALUES (?, ?)", (coin, str(factor)))
+
+    def target(self, coin: str) -> Decimal:
+        return self.net(coin) * self.factor(coin)
+
     def shrink_target(self, coin: str, size: Decimal) -> None:
-        """Scale the combined target for a coin down to a size. Never raises or flips it."""
+        """Scale every contribution so that the target drops to a size. Never raises or flips it."""
         with self.transaction():
             total = self.target(coin)
-            factor = size / total if total and size * total > 0 else ZERO
+            factor = size / total if size * total > 0 else ZERO
             if factor >= 1:
                 return
             for row in self.leader_rows().values():
                 if row.coin == coin:
                     self.save_leader_row(replace(row, target=row.target * factor))
 
+    def settle_target(self, coin: str) -> None:
+        """The position matches the target. Leaders that already left stop counting as contributors."""
+        with self.transaction():
+            for row in self.contributors(coin):
+                if not row.target:
+                    self.save_leader_row(replace(row, changed_ms=0))
+
     def forget_targets(self) -> None:
         """Stop mirroring everything open now. Later leader changes count as new."""
         with self.transaction():
             for row in self.leader_rows().values():
-                self.save_leader_row(replace(row, target=ZERO, baseline=row.szi))
+                self.save_leader_row(replace(row, target=ZERO, baseline=row.szi, changed_ms=0))
 
     # Order intents
 
     def create_intent(self, coin: str, is_buy: bool, size: Decimal, limit_px: Decimal, reduce_only: bool, ttl_ms: int):
-        """Save an order before it is sent. The ID is a pure function of the saved intent."""
+        """Save an order before it is sent. The ID is a pure function of the saved intent.
+
+        It includes the creation time, so restoring an old database cannot repeat an earlier ID.
+        """
         with self.transaction():
             if coin in self.pending():
                 raise StateError(f"{coin} already has an unresolved order")
-            seq = self.db.execute("SELECT COUNT(*) FROM intents WHERE coin = ?", (coin,)).fetchone()[0]
-            cloid = self.cloid(coin, seq, is_buy, size, reduce_only)
+            seq = self.db.execute("SELECT COUNT(*) FROM intents").fetchone()[0]
             now = self.clock_ms()
-            intent = Intent(cloid, coin, is_buy, size, limit_px, reduce_only, now, now + ttl_ms)
+            cloid = self.cloid(coin, seq, is_buy, size, reduce_only, now)
             self.db.execute(
                 "INSERT INTO intents (cloid, seq, coin, is_buy, size, limit_px, reduce_only, created_ms, expires_ms,"
                 " status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
-                (cloid, seq, coin, is_buy, str(size), str(limit_px), reduce_only, now, intent.expires_ms),
+                (cloid, seq, coin, is_buy, str(size), str(limit_px), reduce_only, now, now + ttl_ms),
             )
-            return intent
+            self.count_action()
+            return self.intent(cloid)
 
-    def cloid(self, coin: str, seq: int, is_buy: bool, size: Decimal, reduce_only: bool) -> str:
-        text = json.dumps([self.get("state_id"), coin, seq, is_buy, f"{size.normalize():f}", reduce_only])
-        return "0x" + hashlib.sha256(text.encode()).hexdigest()[:32]
+    def cloid(self, coin: str, seq: int, is_buy: bool, size: Decimal, reduce_only: bool, created_ms: int) -> str:
+        parts = [self.get("state_id"), coin, seq, is_buy, f"{size.normalize():f}", reduce_only, created_ms]
+        return CLOID_PREFIX + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:24]
+
+    @staticmethod
+    def _intent(r: sqlite3.Row) -> Intent:
+        return Intent(
+            r["cloid"], r["coin"], bool(r["is_buy"]), Decimal(r["size"]), Decimal(r["limit_px"]),
+            bool(r["reduce_only"]), r["created_ms"], r["expires_ms"], r["status"],
+            None if r["expected"] is None else Decimal(r["expected"]), Decimal(r["filled"]),
+        )  # fmt: skip
+
+    def intent(self, cloid: str | None) -> Intent | None:
+        row = self.db.execute("SELECT * FROM intents WHERE cloid = ?", (cloid,)).fetchone()
+        return self._intent(row) if row else None
 
     def pending(self) -> dict[str, Intent]:
-        return {
-            r["coin"]: Intent(
-                r["cloid"], r["coin"], bool(r["is_buy"]), Decimal(r["size"]), Decimal(r["limit_px"]),
-                bool(r["reduce_only"]), r["created_ms"], r["expires_ms"],
-            )
-            for r in self.db.execute("SELECT * FROM intents WHERE status = 'pending'")
-        }  # fmt: skip
+        rows = self.db.execute("SELECT * FROM intents WHERE status = 'pending' ORDER BY seq")
+        return {r["coin"]: self._intent(r) for r in rows}
 
-    def settle(self, intent: Intent, filled: Decimal, avg_px: Decimal, fee: Decimal, note: str = "") -> None:
-        """Close an intent and book its fill in one transaction. A second call changes nothing."""
+    def expect(self, cloid: str, filled: Decimal) -> None:
+        """Record the final filled size that the exchange reported. The fills still have to be booked."""
+        self.db.execute("UPDATE intents SET expected = ? WHERE cloid = ? AND status = 'pending'", (str(filled), cloid))
+
+    def finish(self, cloid: str, note: str = "") -> None:
+        self.db.execute(
+            "UPDATE intents SET status = 'done', note = ? WHERE cloid = ? AND status = 'pending'", (note[:200], cloid)
+        )
+
+    def release(self, coin: str, price: Decimal) -> None:
+        """Stop treating a position as the bot's. It stays open and becomes a manual one."""
         with self.transaction():
-            status = "filled" if filled else "rejected"
-            changed = self.db.execute(
-                "UPDATE intents SET status = ?, filled = ?, avg_px = ?, note = ? WHERE cloid = ? AND status = 'pending'",
-                (status, str(filled), str(avg_px), note[:200], intent.cloid),
-            ).rowcount
-            if changed and filled:
-                self.apply_fill(intent.coin, filled if intent.is_buy else -filled, avg_px, fee)
-                self.put("last_fill_ms", self.clock_ms())
+            now = self.clock_ms()
+            size = self.account_sizes().get(coin, ZERO)
+            self.book_fill(f"release:{coin}:{now}", coin, now, price, ZERO, -self.owned_size(coin), ZERO, size)
+            self.shrink_target(coin, ZERO)
+            self.db.execute("UPDATE intents SET status = 'released' WHERE coin = ? AND status = 'pending'", (coin,))
 
-    def orders_since(self, since_ms: int) -> int:
-        return self.db.execute("SELECT COUNT(*) FROM intents WHERE created_ms > ?", (since_ms,)).fetchone()[0]
+    def average_price(self, cloid: str) -> Decimal:
+        rows = self.db.execute("SELECT px, change FROM fills WHERE cloid = ?", (cloid,)).fetchall()
+        total = sum((abs(Decimal(r["change"])) for r in rows), ZERO)
+        return sum((abs(Decimal(r["change"])) * Decimal(r["px"]) for r in rows), ZERO) / total if total else ZERO
 
-    def known_cloids(self) -> set[str]:
-        return {r[0] for r in self.db.execute("SELECT cloid FROM intents")}
+    def count_action(self) -> None:
+        """Count a signed trading action, an order or a leverage change, toward the rate limit."""
+        self.db.execute("INSERT INTO actions VALUES (?)", (self.clock_ms(),))
+
+    def actions_since(self, since_ms: int) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM actions WHERE created_ms > ?", (since_ms,)).fetchone()[0]

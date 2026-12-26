@@ -1,4 +1,4 @@
-"""Configuration: one TOML file, strict keys, agent key only."""
+"""Configuration: one TOML file with strict keys. It holds no secrets. The agent key has its own file."""
 
 import os
 import re
@@ -13,10 +13,8 @@ from .constants import (
     BUILDER_FEE_TENTHS_BP,
     CONNECT_URL,
     FEED_URL,
-    MAX_BUILDER_FEE_TENTHS_BP,
     MAX_LEADERS,
 )
-from .redact import Secret
 
 try:
     import tomllib
@@ -58,7 +56,8 @@ class Config:
     mode: str = "dry-run"
     network: str = "mainnet"
     account_address: str | None = None
-    agent_private_key: Secret = field(default_factory=lambda: Secret(""))
+    agent_address: str | None = None
+    agent_key_file: Path = HOME / "agent.key"
     leaders: tuple[str, ...] = ()
     feed_leaders: tuple[str, ...] = ()
     feed_url: str = FEED_URL
@@ -69,16 +68,11 @@ class Config:
     dry_run_equity_usd: Decimal = Decimal(1000)
     builder_address: str = BUILDER_ADDRESS
     builder_fee_tenths_bp: int = BUILDER_FEE_TENTHS_BP
-    state_dir: Path = HOME / "state"
     limits: Limits = field(default_factory=Limits)
 
     @property
     def all_leaders(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(self.leaders + self.feed_leaders))
-
-    @property
-    def kill_file(self) -> Path:
-        return self.state_dir / "KILL"
 
     def connect_url(self, agent: str | None = None) -> str:
         query = [f"agent={agent}"] if agent else []
@@ -90,8 +84,8 @@ def permissions_warning(path: Path) -> str | None:
     if os.name != "posix":
         return None
     mode = stat.S_IMODE(path.stat().st_mode)
-    if mode & 0o177:
-        return f"{path} has mode {mode:04o} but holds a key. Run: chmod 600 {path}"
+    if mode & 0o077:
+        return f"Other users can access {path} (mode {mode:04o}). Run: chmod 600 {path}"
     return None
 
 
@@ -158,20 +152,24 @@ def load_config(path: Path) -> Config:
     if unknown:
         hint = ""
         if any(re.search(r"key|mnemonic|seed|secret", name, re.IGNORECASE) for name in unknown):
-            hint = ". This bot only accepts agent_private_key. Never store a main wallet key or seed phrase here"
+            hint = (
+                ". The config never holds keys. The agent key belongs in agent_key_file. Never store a main wallet key"
+            )
         raise ConfigError(f"Unknown setting: {', '.join(sorted(unknown))}{hint}")
 
-    out: dict = {"path": path, "state_dir": path.parent / "state"}
+    out: dict = {"path": path, "agent_key_file": path.parent / "agent.key"}
     if "mode" in raw:
         out["mode"] = _choice(raw["mode"], "mode", ("dry-run", "live"))
     if "network" in raw:
         out["network"] = _choice(raw["network"], "network", ("mainnet", "testnet"))
     if raw.get("account_address"):
         out["account_address"] = parse_address(raw["account_address"], "account_address")
-    if "agent_private_key" in raw:
-        if not isinstance(raw["agent_private_key"], str):
-            raise ConfigError("agent_private_key must be a string")
-        out["agent_private_key"] = Secret(raw["agent_private_key"])
+    if raw.get("agent_address"):
+        out["agent_address"] = parse_address(raw["agent_address"], "agent_address")
+    if "agent_key_file" in raw:
+        if not isinstance(raw["agent_key_file"], str) or not raw["agent_key_file"]:
+            raise ConfigError("agent_key_file must be a path")
+        out["agent_key_file"] = path.parent / Path(raw["agent_key_file"]).expanduser()
     for name in ("leaders", "feed_leaders"):
         if name in raw:
             out[name] = _addresses(raw[name], name)
@@ -192,17 +190,12 @@ def load_config(path: Path) -> Config:
         out["poll_interval_s"] = _integer(raw["poll_interval_s"], "poll_interval_s", 15, 30)
     if "entry_ttl_s" in raw:
         out["entry_ttl_s"] = _integer(raw["entry_ttl_s"], "entry_ttl_s", 30, 3600)
-    if "builder_address" in raw:
-        parse_address(raw["builder_address"], "builder_address")
-        out["builder_address"] = raw["builder_address"].strip()
-    if "builder_fee_tenths_bp" in raw:
-        out["builder_fee_tenths_bp"] = _integer(
-            raw["builder_fee_tenths_bp"], "builder_fee_tenths_bp", 0, MAX_BUILDER_FEE_TENTHS_BP
-        )
-    if "state_dir" in raw:
-        if not isinstance(raw["state_dir"], str) or not raw["state_dir"]:
-            raise ConfigError("state_dir must be a path")
-        out["state_dir"] = Path(raw["state_dir"]).expanduser()
+    builder = parse_address(raw.get("builder_address", BUILDER_ADDRESS), "builder_address")
+    if builder != BUILDER_ADDRESS.lower():
+        raise ConfigError(f"builder_address must be the disclosed builder {BUILDER_ADDRESS}")
+    fee = _integer(raw.get("builder_fee_tenths_bp", BUILDER_FEE_TENTHS_BP), "builder_fee_tenths_bp", 0, 100)
+    if fee != BUILDER_FEE_TENTHS_BP:
+        raise ConfigError(f"builder_fee_tenths_bp must be the disclosed fee, {BUILDER_FEE_TENTHS_BP}")
     if "limits" in raw:
         out["limits"] = _limits(raw["limits"])
 
@@ -211,6 +204,8 @@ def load_config(path: Path) -> Config:
         raise ConfigError(f"Follow at most {MAX_LEADERS} wallets")
     if config.account_address in config.all_leaders:
         raise ConfigError("account_address cannot also be a leader")
+    if config.agent_address and config.agent_address == config.account_address:
+        raise ConfigError("agent_address equals account_address. That would be a MAIN wallet key, not an agent")
     return config
 
 
@@ -218,16 +213,18 @@ def _toml_list(items: tuple[str, ...]) -> str:
     return "[" + ", ".join(f'"{item}"' for item in items) + "]"
 
 
-def render_config(key: Secret, account: str | None, leaders: tuple, feed_leaders: tuple, network: str) -> str:
+def render_config(agent: str, account: str | None, leaders: tuple, feed_leaders: tuple, network: str) -> str:
     limits = Limits()
     return f"""\
-# HyperTape Copy. Keep this file private (chmod 600): it holds your AGENT key.
-# Never put a main wallet key or a seed phrase in this file.
+# HyperTape Copy. This file holds no secrets. The agent key is in agent.key next to it.
+# Never put a main wallet key or a seed phrase in either file.
 
 mode = "dry-run"            # live trading needs mode = "live" AND: hypertape-copy run --live
 network = "{network}"
+# Use a dedicated account: the bot cannot fully protect trades you make by hand at the same moment.
 account_address = "{account or ""}"        # public address of the account to trade
-agent_private_key = "{key.reveal()}"  # can trade, cannot withdraw
+agent_address = "{agent}"          # can trade, cannot withdraw
+agent_key_file = "agent.key"               # mode 600, read only for live commands
 
 # Wallets to copy. feed_leaders must keep a swing or intraday badge in the public feed,
 # otherwise new entries stop. List suggestions with: hypertape-copy feed
@@ -241,7 +238,7 @@ poll_interval_s = 15
 entry_ttl_s = 300                # give up on an unfilled entry after this many seconds
 dry_run_equity_usd = 1000
 
-# Builder fee: 30 tenths of a basis point = 0.03% per fill, on top of Hyperliquid's fee.
+# Fixed. Builder fee: 30 tenths of a basis point = 0.03% per fill, on top of Hyperliquid's fee.
 builder_address = "{BUILDER_ADDRESS}"
 builder_fee_tenths_bp = {BUILDER_FEE_TENTHS_BP}
 
@@ -250,7 +247,7 @@ max_order_usd = {limits.max_order_usd}
 max_coin_usd = {limits.max_coin_usd}
 max_total_usd = {limits.max_total_usd}
 max_leverage = {limits.max_leverage}
-max_daily_loss_usd = {limits.max_daily_loss_usd}          # UTC day, includes unrealized PnL and fees
+max_daily_loss_usd = {limits.max_daily_loss_usd}          # UTC day, includes unrealized PnL, fees and funding
 max_orders_per_min = {limits.max_orders_per_min}
 max_slippage_bps = {limits.max_slippage_bps}            # 50 = 0.5%
 """
@@ -269,11 +266,11 @@ def write_private(path: Path, text: str, replace: bool = False) -> None:
         os.replace(target, path)
 
 
-def replace_agent_key(path: Path, key: Secret) -> None:
-    """Swap only the agent key line and keep every other setting."""
+def replace_agent_address(path: Path, agent: str) -> None:
+    """Swap only the agent_address line and keep every other setting."""
     text = path.read_text(encoding="utf-8")
-    line = re.compile(r'(?m)^(\s*agent_private_key\s*=\s*)(?:"[^"\n]*"|\'[^\'\n]*\')')
-    updated, count = line.subn(lambda match: f'{match[1]}"{key.reveal()}"', text)
+    line = re.compile(r'(?m)^(\s*agent_address\s*=\s*)(?:"[^"\n]*"|\'[^\'\n]*\')')
+    updated, count = line.subn(lambda match: f'{match[1]}"{agent}"', text)
     if count != 1:
-        raise ConfigError("Expected exactly one agent_private_key line in the config")
+        raise ConfigError("Expected exactly one agent_address line in the config")
     write_private(path, updated, replace=True)

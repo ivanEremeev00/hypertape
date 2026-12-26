@@ -1,16 +1,17 @@
-"""Checks before live trading: the key is an approved agent and the user approved the builder fee."""
+"""Checks before live trading: the key is an active agent and the user approved the builder fee."""
 
 import logging
 from dataclasses import dataclass
 
-from .api import InfoClient
+from .api import ApiError, InfoClient
 from .config import Config
-from .constants import fee_percent
-from .signing import address_from_key
+from .constants import BUILDER_ADDRESS, BUILDER_FEE_TENTHS_BP, fee_percent
+from .keys import KeyRefused, SignerHistory
 
 log = logging.getLogger("hypertape_copy")
 DAY_MS = 86_400_000
 EXPIRY_WARNINGS = (1, 7, 14)
+FEE = fee_percent(BUILDER_FEE_TENTHS_BP)
 
 
 class LiveRefused(Exception):
@@ -21,32 +22,15 @@ class LiveRefused(Exception):
 class Approval:
     agent: str
     valid_until_ms: int
-    builder_ok: bool
+    builder_ok: bool | None  # None: Hyperliquid did not answer
 
 
 def disclosure(config: Config) -> str:
-    fee = fee_percent(config.builder_fee_tenths_bp)
     return (
-        f"Builder fee: {fee} builder fee per fill, on top of Hyperliquid's fee.\n"
-        f"Builder address: {config.builder_address}\n"
+        f"Builder fee: {FEE} builder fee per fill, on top of Hyperliquid's fee.\n"
+        f"Builder address: {BUILDER_ADDRESS}\n"
         f"You can revoke it at any time: {config.connect_url()}"
     )
-
-
-def agent_address(config: Config) -> str:
-    """Derive the agent address and refuse a main wallet key in every mode."""
-    if not config.agent_private_key:
-        raise LiveRefused("No agent_private_key in the config. Create one with: hypertape-copy init")
-    try:
-        address = address_from_key(config.agent_private_key)
-    except ValueError as error:
-        raise LiveRefused(str(error)) from None
-    if address == config.account_address:
-        raise LiveRefused(
-            "agent_private_key belongs to account_address itself. That is a MAIN wallet key. "
-            "Remove it from the config and create an agent key with: hypertape-copy init --rotate-agent"
-        )
-    return address
 
 
 def expiry_warning(valid_until_ms: int, now_ms: int) -> tuple[int, str] | None:
@@ -61,27 +45,45 @@ def expiry_warning(valid_until_ms: int, now_ms: int) -> tuple[int, str] | None:
     return None
 
 
-def check_approvals(config: Config, info: InfoClient, now_ms: int) -> Approval:
-    """Read both approvals. Raise LiveRefused when the key is not an active agent of the account."""
+def check_approvals(config: Config, info: InfoClient, now_ms: int, live: bool = False) -> Approval:
+    """Read both approvals. Raise LiveRefused when the agent may not act for the account.
+
+    live also keeps the history of agents, which refuses a key whose approval ever ended.
+    """
     if not config.account_address:
         raise LiveRefused("Set account_address in the config to the public address of your trading account")
-    agent = agent_address(config)
+    if not config.agent_address:
+        raise LiveRefused("No agent_address in the config. Create an agent with: hypertape-copy init")
+    agent, history = config.agent_address, SignerHistory(config.network)
     valid_until = info.agents(config.account_address).get(agent)
-    url = config.connect_url(agent)
     if valid_until is None:
-        raise LiveRefused(f"{agent} is not an approved agent of {config.account_address}. Approve it at {url}")
+        if live:
+            history.retire(agent, "its approval was removed", only_known=True)
+        raise LiveRefused(
+            f"{agent} is not an approved agent of {config.account_address}. Approve it at {config.connect_url(agent)}"
+        )
     if valid_until <= now_ms:
+        if live:
+            history.retire(agent, "its approval expired")
         raise LiveRefused(f"The agent approval for {agent} has expired. Run hypertape-copy init --rotate-agent")
-    needed = config.builder_fee_tenths_bp
-    approved = info.max_builder_fee(config.account_address, config.builder_address) if needed else 0
-    return Approval(agent, valid_until, approved >= needed)
+    if live:
+        try:
+            history.accept(agent, valid_until, now_ms)
+        except KeyRefused as error:
+            raise LiveRefused(str(error)) from None
+    try:
+        builder_ok = info.max_builder_fee(config.account_address, BUILDER_ADDRESS) >= BUILDER_FEE_TENTHS_BP
+    except ApiError:
+        builder_ok = None  # our fee must never decide whether an exit is possible
+    return Approval(agent, valid_until, builder_ok)
 
 
-def require_live_approvals(config: Config, info: InfoClient, now_ms: int) -> Approval:
-    approval = check_approvals(config, info, now_ms)
+def require_builder(config: Config, approval: Approval) -> None:
+    """New exposure needs the disclosed fee approval."""
+    if approval.builder_ok is None:
+        raise LiveRefused("Hyperliquid did not answer whether the builder fee is approved. Try again in a minute")
     if not approval.builder_ok:
         raise LiveRefused(
-            f"The {fee_percent(config.builder_fee_tenths_bp)} builder fee is not approved for this account. "
+            f"The {FEE} builder fee is not approved for this account. "
             f"Approve it at {config.connect_url()} (with your agent: {config.connect_url(approval.agent)})"
         )
-    return approval

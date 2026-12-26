@@ -4,7 +4,6 @@ from decimal import Decimal
 
 BUILDER_ADDRESS = "0x09aa514243B0c124E645b0c2D6f558251de248C8"
 BUILDER_FEE_TENTHS_BP = 30  # tenths of a basis point: 30 = 3 bps = 0.03%
-MAX_BUILDER_FEE_TENTHS_BP = 100  # Hyperliquid's cap for perps: 0.1%
 
 SITE = "https://hypertape.tgharbor.fyi"
 CONNECT_URL = f"{SITE}/connect.html"

@@ -13,11 +13,14 @@ MAX_BACKOFF_S = 60
 
 
 class LeaderStream(threading.Thread):
-    def __init__(self, url: str, leaders: tuple[str, ...], wake: Callable[[], None], connect=None):
+    def __init__(
+        self, url: str, leaders: tuple[str, ...], wake: Callable[[], None], connected: Callable[[], None], connect=None
+    ):
         super().__init__(name="leader-stream", daemon=True)
         self.url = url
         self.leaders = leaders
         self.wake = wake
+        self.connected = connected
         self._connect = connect
         self._stopped = threading.Event()
 
@@ -48,7 +51,8 @@ class LeaderStream(threading.Thread):
             for leader in self.leaders:
                 subscription = {"type": "userFills", "user": leader}
                 socket.send(json.dumps({"method": "subscribe", "subscription": subscription}))
-            self.wake()  # Something may have changed while disconnected.
+            self.connected()  # Fills and open orders may have changed while disconnected.
+            self.wake()
             last_ping = last_seen = time.monotonic()
             while not self._stopped.is_set():
                 now = time.monotonic()

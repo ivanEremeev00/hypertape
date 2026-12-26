@@ -17,8 +17,10 @@ from hypertape_copy import cli, signing, state
 from hypertape_copy.api import ApiError, Asset, InfoClient, WeightBudget, wire
 from hypertape_copy.config import Config, ConfigError, load_config, render_config
 from hypertape_copy.constants import BUILDER_ADDRESS, fee_percent
+from hypertape_copy.engine import Engine
 from hypertape_copy.execution import LiveExecutor
-from hypertape_copy.preflight import LiveRefused, check_approvals, expiry_warning, require_live_approvals
+from hypertape_copy.keys import KeyRefused, load_agent_key
+from hypertape_copy.preflight import LiveRefused, check_approvals, expiry_warning, require_builder
 from hypertape_copy.redact import RedactingFormatter, Secret, redact
 from hypertape_copy.signing import Signer
 from hypertape_copy.ws import LeaderStream
@@ -33,15 +35,16 @@ def world():
 
 
 @pytest.fixture(autouse=True)
-def isolated(tmp_path, monkeypatch):
-    monkeypatch.setattr(state, "LOCK_DIR", tmp_path / "locks")
+def isolated(monkeypatch):
     monkeypatch.setattr(cli, "setup_logging", lambda verbose: None)  # keep pytest's log capture
     monkeypatch.delenv("HYPERTAPE_BUILDER_KEY", raising=False)
 
 
 def write(tmp_path, mode="dry-run", key=AGENT_KEY, account=ACCOUNT, leaders=(LEADER,)):
     path = tmp_path / "config.toml"
-    text = render_config(Secret(key), account, leaders, (), "mainnet").replace('mode = "dry-run" ', f'mode = "{mode}" ')
+    (tmp_path / "agent.key").write_text(key)
+    (tmp_path / "agent.key").chmod(0o600)
+    text = render_config(AGENT, account, leaders, (), "mainnet").replace('mode = "dry-run" ', f'mode = "{mode}" ')
     path.write_text(text)
     path.chmod(0o600)
     return path
@@ -51,6 +54,7 @@ def write(tmp_path, mode="dry-run", key=AGENT_KEY, account=ACCOUNT, leaders=(LEA
 def online(world, monkeypatch):
     """Send every network call from the CLI to the fake exchange."""
     world.now = cli.now_ms()
+    world.on_post = lambda body: setattr(world, "now", max(world.now + 1, cli.now_ms()))
     world.agents[0]["validUntil"] = world.now + 90 * DAY
     monkeypatch.setattr(cli, "InfoClient", lambda network: InfoClient(network, world.post, WeightBudget(10**9)))
     original = LiveExecutor.__init__
@@ -59,6 +63,7 @@ def online(world, monkeypatch):
         original(self, *args, **{**kwargs, "post": world.post})
 
     monkeypatch.setattr(LiveExecutor, "__init__", init)
+    monkeypatch.setattr(Engine.__init__, "__defaults__", (None, None, lambda seconds: None))  # no real waiting
     return world
 
 
@@ -66,43 +71,54 @@ def online(world, monkeypatch):
 
 
 def live_config(tmp_path, **changes):
-    return Config(**{"path": tmp_path, "account_address": ACCOUNT, "agent_private_key": Secret(AGENT_KEY), **changes})
+    return Config(**{"path": tmp_path, "account_address": ACCOUNT, "agent_address": AGENT, **changes})
 
 
-def test_main_wallet_key_is_refused_everywhere(world, tmp_path, capsys):
-    config = live_config(tmp_path, account_address=AGENT)
-    with pytest.raises(LiveRefused, match="MAIN wallet key"):
-        check_approvals(config, InfoClient("mainnet", world.post), T0)
+def test_main_wallet_key_is_refused_everywhere(online, tmp_path, capsys):
     path = write(tmp_path, account=AGENT)
     for command in (["run", "--once"], ["run", "--live"], ["status"], ["kill"]):
         assert cli.main([*command, "--config", str(path)]) == 1
         assert "MAIN wallet key" in capsys.readouterr().err
-    bot = Bot(world, tmp_path)
+    config = load_config(write(tmp_path, mode="live"))
+    main_key = Config(**{**vars(config), "account_address": AGENT, "agent_address": LEADER})
+    with pytest.raises(KeyRefused, match="MAIN wallet key"):
+        load_agent_key(main_key)
+    bot = Bot(online, tmp_path)
     with pytest.raises(ValueError, match="agent key"):
-        LiveExecutor(config, bot.state, bot.gate, bot.info, Signer(Secret(AGENT_KEY), True))
+        LiveExecutor(main_key, bot.state, bot.gate, bot.info, Signer(Secret(AGENT_KEY), True))
+
+
+def test_key_file_must_match_the_configured_agent(online, tmp_path, capsys):
+    path = write(tmp_path, mode="live", key="0x" + "22" * 32)
+    assert cli.main(["run", "--live", "--once", "--config", str(path)]) == 1
+    assert "The key file belongs to" in capsys.readouterr().err and online.sent == []
 
 
 def test_agent_must_be_approved_and_active(world, tmp_path):
     config, info = live_config(tmp_path), InfoClient("mainnet", world.post)
-    assert require_live_approvals(config, info, T0).agent == AGENT
+    assert check_approvals(config, info, T0).agent == AGENT
     world.agents[0]["validUntil"] = T0
     with pytest.raises(LiveRefused, match="expired"):
-        require_live_approvals(config, info, T0)
+        check_approvals(config, info, T0)
     world.agents = []
     with pytest.raises(LiveRefused, match="not an approved agent"):
-        require_live_approvals(config, info, T0)
+        check_approvals(config, info, T0)
     world.broken.add("extraAgents")
     with pytest.raises(ApiError):
-        require_live_approvals(config, info, T0)
+        check_approvals(config, info, T0)
 
 
 def test_missing_builder_approval_prints_the_connect_url(world, tmp_path):
     config, info = live_config(tmp_path), InfoClient("mainnet", world.post)
     world.builder_fee = 29
     with pytest.raises(LiveRefused, match=r"https://hypertape\.tgharbor\.fyi/connect\.html"):
-        require_live_approvals(config, info, T0)
+        require_builder(config, check_approvals(config, info, T0))
+    world.broken.add("maxBuilderFee")
+    with pytest.raises(LiveRefused, match="did not answer"):
+        require_builder(config, check_approvals(config, info, T0))
+    world.broken.clear()
     world.builder_fee = 30
-    assert require_live_approvals(config, info, T0).builder_ok
+    require_builder(config, check_approvals(config, info, T0))
 
 
 def test_expiry_warnings_at_14_7_and_1_days():
@@ -115,13 +131,13 @@ def test_engine_warns_once_and_stops_entries_when_approvals_vanish(world, tmp_pa
     bot.engine.approvals = lambda: check_approvals(bot.config, bot.info, world.now)
     world.agents[0]["validUntil"] = T0 + 7 * DAY
     bot.tick()
-    bot.engine._approved_at = float("-inf")
+    bot.engine._approve_at = float("-inf")
     bot.tick()
     assert caplog.text.count("The agent approval expires") == 1
     world.set(LEADER, "BTC", "0.16")
     bot.tick()
     world.builder_fee = 0
-    bot.engine._approved_at = float("-inf")
+    bot.engine._approve_at = float("-inf")
     world.set(LEADER, "ETH", 5)
     bot.tick(2)
     assert bot.owned("ETH") == 0 and bot.owned() > 0
@@ -155,7 +171,36 @@ def test_dry_run_never_builds_a_signer_or_posts_orders(online, tmp_path, monkeyp
         online.set(LEADER, "BTC", "0.16")
         assert cli.main(["run", "--once", "--config", str(path)]) == 0
     assert online.sent == []
-    assert not (tmp_path / "state" / "mainnet-live.sqlite").exists()
+    assert not list(state.DATA_DIR.glob("*live*"))
+
+
+def test_h05_dry_run_commands_never_open_the_key(online, tmp_path, monkeypatch):
+    """Audit H05: run the real commands with a key file that must not be touched."""
+    path = str(write(tmp_path))
+    (tmp_path / "agent.key").chmod(0)
+    monkeypatch.setattr(cli, "load_agent_key", lambda config: pytest.fail("the key was loaded"))
+    monkeypatch.setattr(cli, "read_private", lambda path: pytest.fail("the key was read"))
+    monkeypatch.setattr(signing, "address_from_key", lambda key: pytest.fail("an address was derived"))
+    for command in (["run", "--once"], ["status"], ["flatten", "--confirm"], ["kill"], ["resume"]):
+        assert cli.main([*command, "--config", path]) == 0
+
+
+def test_h05_a_dry_run_process_loads_no_signing_library(tmp_path):
+    write(tmp_path)
+    code = (
+        "import sys, pathlib; sys.path[:0] = ['src', 'tests']\n"
+        "from hypertape_copy import cli, state, api\n"
+        "state.DATA_DIR = pathlib.Path(sys.argv[1]) / 'data'\n"
+        "opened = []\n"
+        "sys.addaudithook(lambda e, a: opened.append(str(a[0])) if e == 'open' else None)\n"
+        "def offline(url, body=None, timeout=10): raise api.ApiError('offline')\n"
+        "cli.InfoClient = lambda network: api.InfoClient(network, offline)\n"
+        "cli.Feed = lambda url: None\n"
+        "code = cli.main(['run', '--once', '--config', sys.argv[1] + '/config.toml'])\n"
+        "print(code, [m for m in ('coincurve', 'msgpack') if m in sys.modules], [o for o in opened if 'agent.key' in o])"
+    )
+    result = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, check=True)
+    assert result.stdout.strip().splitlines()[-1] == "0 [] []"
 
 
 def test_dry_run_modules_do_not_import_signing_libraries(tmp_path):
@@ -174,7 +219,7 @@ def test_live_needs_both_config_and_flag(online, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "LIVE TRADING" in out and BUILDER in out
     assert "0.03% builder fee per fill, on top of Hyperliquid's fee" in out
-    assert (tmp_path / "state" / "mainnet-live.sqlite").exists()
+    assert (state.DATA_DIR / f"mainnet-live-{ACCOUNT}.sqlite").exists()
 
 
 def test_live_start_is_refused_without_approvals(online, tmp_path, capsys):
@@ -241,7 +286,6 @@ def test_bad_keys_fail_without_echo(bad):
 def test_secrets_are_redacted_everywhere():
     secret = Secret(AGENT_KEY)
     assert AGENT_KEY not in f"{secret} {secret!r} {[secret]}"
-    assert AGENT_KEY not in repr(Config(path=None, agent_private_key=secret))
     for text in (AGENT_KEY, AGENT_KEY[2:], f"key={AGENT_KEY}", f'agent_private_key = "{AGENT_KEY}"', "secret: hunter2"):
         assert "11" * 32 not in redact(text) and "hunter2" not in redact(text)
     assert AGENT in redact(AGENT)
@@ -256,6 +300,7 @@ def test_config_rejects_main_keys_typos_and_bad_values(tmp_path):
     path = tmp_path / "c.toml"
     for text, message in [
         (f'main_private_key = "{AGENT_KEY}"', "Never store a main wallet key"),
+        (f'agent_private_key = "{AGENT_KEY}"', "agent_key_file"),
         ('mnemonic = "a b c"', "Never store a main wallet key"),
         ("[limits]\nmax_order = 5", "Unknown setting in"),
         ("[limits]\nmax_order_usd = 0", "between"),
@@ -280,36 +325,51 @@ def test_defaults_disclose_builder_and_use_dry_run(tmp_path):
     assert config.copy_existing_on_start is False
 
 
-def test_loose_permissions_warn(online, tmp_path, caplog):
+def test_loose_permissions_warn_and_a_writable_config_stops_live(online, tmp_path, caplog, capsys):
     path = write(tmp_path)
     path.chmod(0o644)
     assert cli.main(["run", "--once", "--config", str(path)]) == 0
     assert "chmod 600" in caplog.text
+    path = write(tmp_path, mode="live")
+    path.chmod(0o620)
+    assert cli.main(["run", "--live", "--once", "--config", str(path)]) == 1
+    assert "Other users can change" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", [["run", "--live", "--once"], ["kill"], ["flatten", "--confirm"]])
+def test_b10_live_commands_refuse_a_shared_agent_key(online, tmp_path, capsys, command):
+    path = str(write(tmp_path, mode="live"))
+    assert cli.main(["run", "--live", "--once", "--config", path]) == 0
+    (tmp_path / "agent.key").chmod(0o644)
+    assert cli.main([*command, "--config", path]) == 1
+    assert "The key was not read" in capsys.readouterr().err
 
 
 # Command line
 
 
-def test_init_creates_a_private_config_and_prints_the_link(tmp_path, capsys):
-    path = tmp_path / "home" / "config.toml"
+def test_init_creates_private_files_and_prints_the_link(tmp_path, capsys):
+    path, key_file = tmp_path / "home" / "config.toml", tmp_path / "home" / "agent.key"
     assert cli.main(["init", "--config", str(path), "--account", ACCOUNT, "--follow", LEADER]) == 0
     out = capsys.readouterr().out
-    config = load_config(path)
-    agent = signing.address_from_key(config.agent_private_key)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    config, key = load_config(path), key_file.read_text().strip()
+    agent = signing.address_from_key(Secret(key))
+    assert config.agent_address == agent and config.agent_key_file == key_file
+    assert {stat.S_IMODE(p.stat().st_mode) for p in (path, key_file)} == {0o600}
     assert f"https://hypertape.tgharbor.fyi/connect.html?agent={agent}\n" in out
-    assert config.agent_private_key.reveal()[2:] not in out and BUILDER in out
+    assert key[2:] not in out + path.read_text() and BUILDER in out and "separate account" in out
     assert config.mode == "dry-run" and config.feed_leaders == (LEADER,)
 
     assert cli.main(["init", "--config", str(path)]) == 1  # never overwrites
-    assert load_config(path).agent_private_key.reveal() == config.agent_private_key.reveal()
+    assert key_file.read_text().strip() == key
     assert cli.main(["init", "--rotate-agent", "--config", str(path)]) == 0
     rotated = load_config(path)
-    assert signing.address_from_key(rotated.agent_private_key) != agent and rotated.feed_leaders == (LEADER,)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert signing.address_from_key(Secret(key_file.read_text().strip())) == rotated.agent_address != agent
+    assert rotated.feed_leaders == (LEADER,)
+    assert {stat.S_IMODE(p.stat().st_mode) for p in (path, key_file)} == {0o600}
 
 
-def test_retired_agent_key_is_refused(online, tmp_path, capsys):
+def test_h06_a_replaced_agent_key_is_refused(online, tmp_path, capsys):
     path = write(tmp_path, mode="live")
     assert cli.main(["init", "--rotate-agent", "--config", str(path)]) == 0
     write(tmp_path, mode="live")  # someone restores the old key
@@ -317,23 +377,42 @@ def test_retired_agent_key_is_refused(online, tmp_path, capsys):
     assert "retired" in capsys.readouterr().err
 
 
+def test_h06_an_agent_approved_again_after_removal_is_refused(online, tmp_path, capsys):
+    path = str(write(tmp_path, mode="live"))
+    run = ["run", "--live", "--once", "--config", path]
+    assert cli.main(run) == 0
+    agents, online.agents = online.agents, []
+    assert cli.main(run) == 1
+    online.agents = agents
+    capsys.readouterr()
+    assert cli.main(run) == 1
+    assert "retired" in capsys.readouterr().err
+
+
+def bot_position(online, coin="BTC", size="0.001"):
+    """Give the live database and the exchange the same bot-owned position."""
+    db = cli.open_state(Config(path=None, account_address=ACCOUNT), True)
+    now, price = db.clock_ms(), online.mids[coin]
+    db.book_fill("test:1", coin, now, price, D(size), D(size), D(0), D(size))
+    db.close()
+    online.put(ACCOUNT, coin, size)
+
+
 def test_kill_resume_and_flatten_commands(online, tmp_path, capsys):
     path = str(write(tmp_path, mode="live"))
     assert cli.main(["run", "--live", "--once", "--config", path]) == 0
-    db = cli.open_state(load_config(tmp_path / "config.toml"), True)
-    db.apply_fill("BTC", D("0.001"), D(50000), D(0))
-    db.close()
-    online.set(ACCOUNT, "BTC", "0.001")
-
+    bot_position(online)
     assert cli.main(["kill", "--config", path]) == 0
-    assert (tmp_path / "state" / "KILL").exists() and online.order_actions() == []
+    assert "Confirmed: no bot orders are open" in capsys.readouterr().out
+    assert state.kill_file().exists() and online.order_actions() == []
     assert cli.main(["run", "--live", "--once", "--config", path]) == 1
     assert cli.main(["flatten", "--config", path]) == 2 and online.order_actions() == []
-    online.builder_fee = 0  # exits do not depend on our fee
+    out = capsys.readouterr().out
+    assert f"LIVE account {ACCOUNT}" in out and "close 0.001 BTC long" in out and "0.03%" in out
     assert cli.main(["flatten", "--confirm", "--config", path]) == 0
     assert online.positions[ACCOUNT] == {} and online.order_actions()[0]["r"] is True
     assert cli.main(["resume", "--config", path]) == 0
-    assert not (tmp_path / "state" / "KILL").exists()
+    assert not state.kill_file().exists()
     capsys.readouterr()
     assert cli.main(["status", "--config", path]) == 0
     out = capsys.readouterr().out
@@ -341,44 +420,104 @@ def test_kill_resume_and_flatten_commands(online, tmp_path, capsys):
         assert text in out
 
 
+@pytest.mark.parametrize("text", [None, "not toml [", "mode = 5"])
+def test_h02_kill_writes_the_signal_before_anything_can_fail(tmp_path, text):
+    path = tmp_path / "config.toml"
+    if text:
+        path.write_text(text)
+    assert cli.main(["kill", "--config", str(path)]) == 1
+    assert state.kill_file().exists()
+
+
+@pytest.mark.parametrize("fee", ["revoked", "unreadable"])
+def test_h02_exits_never_depend_on_the_fee_service(online, tmp_path, caplog, fee):
+    path = str(write(tmp_path, mode="live"))
+    run = ["run", "--live", "--once", "--config", path]
+    assert cli.main(run) == 0
+    online.builder_fee = 0
+    online.broken |= {"userFees"} | ({"maxBuilderFee"} if fee == "unreadable" else set())
+    assert cli.main(run) == 1  # nothing is open, so there is no reason to start
+    bot_position(online)
+    assert cli.main(run) == 0  # exits only
+    assert "Starting for exits only" in caplog.text
+    assert online.positions[ACCOUNT] == {}  # no leader holds it
+    order = online.sent[-1]["action"]
+    assert order["orders"][0]["r"] is True and "builder" not in order
+    assert cli.main(["kill", "--config", path]) == 0
+    assert cli.main(["flatten", "--confirm", "--config", path]) == 0
+
+
+def test_b08_kill_reports_failure_when_an_order_stays_open(online, tmp_path, capsys, monkeypatch):
+    path = str(write(tmp_path, mode="live"))
+    assert cli.main(["run", "--live", "--once", "--config", path]) == 0
+    online.open_orders = [{"coin": "BTC", "cloid": state.CLOID_PREFIX + "0" * 24}]
+    monkeypatch.setattr(online, "exchange", lambda body: {"status": "err", "response": "no"})
+    capsys.readouterr()
+    assert cli.main(["kill", "--config", path]) == 1
+    result = capsys.readouterr()
+    assert "still open" in result.err and "Confirmed" not in result.out and state.kill_file().exists()
+
+
+def test_b08_kill_never_signs_next_to_a_running_bot(online, tmp_path, capsys):
+    path = str(write(tmp_path, mode="live"))
+    assert cli.main(["run", "--live", "--once", "--config", path]) == 0
+    with state.file_lock(cli.account_name(load_config(tmp_path / "config.toml"), True)):
+        assert cli.main(["kill", "--wait", "0", "--config", path]) == 1
+    assert "did not stop" in capsys.readouterr().err and online.sent == []
+
+
 def test_resume_cannot_bypass_todays_loss_limit(online, tmp_path, capsys):
     path = str(write(tmp_path))
     assert cli.main(["run", "--once", "--config", path]) == 0
     db = cli.open_state(load_config(tmp_path / "config.toml"), False)
-    db.apply_fill("BTC", D(1), D(50), D(60))
-    db.apply_fill("BTC", D(-1), D(50), D(0))
+    db.book_fill("1", "BTC", db.clock_ms(), D(50), D(1), D(1), D(60), D(1))
+    db.book_fill("2", "BTC", db.clock_ms(), D(50), D(-1), D(-1), D(0), D(0))
     db.mark({})
-    db.halt("daily_loss", "test")
+    db.halt("exposure", "test")  # whatever halted first
     assert cli.main(["resume", "--config", path]) == 1
     assert "00:00 UTC" in capsys.readouterr().err and db.halt_reason()
     db.close()
 
 
-def test_second_instance_is_refused(online, tmp_path, capsys):
+def test_resume_can_hand_a_position_over_to_the_user(online, tmp_path):
+    path = str(write(tmp_path, mode="live"))
+    assert cli.main(["run", "--live", "--once", "--config", path]) == 0
+    bot_position(online)
+    assert cli.main(["resume", "--release", "ETH", "--config", path]) == 1
+    assert cli.main(["resume", "--release", "BTC", "--config", path]) == 0
+    assert cli.main(["run", "--live", "--once", "--config", path]) == 0
+    assert online.positions[ACCOUNT] == {"BTC": D("0.001")} and online.order_actions() == []
+
+
+def test_h06_another_config_shares_the_same_history_and_lock(online, tmp_path, capsys):
     path = write(tmp_path, mode="live")
-    config = load_config(path)
-    with state.instance_lock(*cli.locks(config, True)):
-        other = tmp_path / "other"
-        other.mkdir()
-        for target in (path, write(other, mode="live")):  # a different state_dir does not help
+    other = tmp_path / "other"
+    other.mkdir()
+    second = write(other, mode="live")
+    assert cli.state_path(load_config(path), True) == cli.state_path(load_config(second), True)
+    with state.file_lock(cli.account_name(load_config(path), True)):
+        for target in (path, second):
             assert cli.main(["run", "--live", "--once", "--config", str(target)]) == 1
             assert "Another hypertape-copy process" in capsys.readouterr().err
         assert cli.main(["flatten", "--confirm", "--config", str(path)]) == 0  # no state yet
     assert cli.main(["run", "--live", "--once", "--config", str(path)]) == 0
+    second.write_text(second.read_text() + '\n[extra]\nstate_dir = "x"')
+    with pytest.raises(ConfigError):
+        load_config(second)
 
 
-def test_lock_blocks_another_process(tmp_path):
+def test_lock_blocks_another_process():
     code = (
-        "import sys, pathlib; from hypertape_copy import state; state.LOCK_DIR = pathlib.Path(sys.argv[1])\n"
-        "try:\n with state.instance_lock('x'): print('got it')\nexcept state.AlreadyRunning: print('refused')"
+        "import sys, pathlib; from hypertape_copy import state; state.DATA_DIR = pathlib.Path(sys.argv[1])\n"
+        "try:\n with state.file_lock('x'): print('got it')\nexcept state.AlreadyRunning: print('refused')"
     )
 
     def attempt():
-        command = [sys.executable, "-c", code, str(state.LOCK_DIR)]
+        command = [sys.executable, "-c", code, str(state.DATA_DIR)]
         env = {**os.environ, "PYTHONPATH": "src"}
         return subprocess.run(command, capture_output=True, text=True, env=env, check=True).stdout.strip()
 
-    with state.instance_lock("x"):
+    with state.file_lock("x"):
         assert attempt() == "refused"
     assert attempt() == "got it"
 
@@ -460,7 +599,7 @@ def test_wire_format():
 
 def test_weight_budget_refuses_and_recovers():
     now = [0.0]
-    budget = WeightBudget(100, lambda: now[0])
+    budget = WeightBudget(100, 0, lambda: now[0])
     for _ in range(5):
         budget.spend(20)
     with pytest.raises(ApiError):
@@ -491,7 +630,7 @@ def test_stream_wakes_only_on_new_fills_and_after_connecting():
         def close(self):
             sent.append("closed")
 
-    stream = LeaderStream("wss://x", (LEADER,), lambda: wakes.append(1), connect=lambda *a, **k: Socket())
+    stream = LeaderStream("wss://x", (LEADER,), lambda: wakes.append(1), lambda: None, connect=lambda *a, **k: Socket())
     with pytest.raises(ConnectionError):
         stream._session()
     assert len(wakes) == 2 and sent[-1] == "closed"
