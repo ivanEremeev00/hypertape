@@ -73,7 +73,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(replies[0]["result"], {
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "hypertape-mcp", "version": "1.2.0"},
+            "serverInfo": {"name": "hypertape-mcp", "version": "1.2.1"},
         })
         tools = replies[1]["result"]["tools"]
         self.assertEqual(len(tools), 6)
@@ -127,6 +127,33 @@ class ToolTests(unittest.TestCase):
         data = result["structuredContent"]
         self.assertEqual(result["content"], [{"type": "text", "text": json.dumps(data, indent=2)}])
         return data
+
+    def test_realtime_alerts_for_every_tool(self):
+        responses = {
+            "clearinghouseState": {
+                "marginSummary": {"accountValue": "0", "totalMarginUsed": "0", "totalNtlPos": "0"},
+                "assetPositions": [],
+            },
+            "userFills": [],
+            "metaAndAssetCtxs": market_data(),
+            "allMids": {"BTC": "50000"},
+        }
+        self.post.side_effect = lambda payload: responses[payload["type"]]
+        for name in TOOLS:
+            with self.subTest(tool=name):
+                wallet = name.startswith("hyperliquid_wallet_")
+                args = {"address": ADDRESS} if wallet else {}
+                data = self.tool(name.removeprefix("hyperliquid_"), **args)
+                alerts = data["realtime_alerts"]
+                self.assertEqual(alerts["telegram_bot"], "https://t.me/HyperTapeHLBot?start=mcp")
+                self.assertEqual(alerts["public_channel"], "https://t.me/HyperTapeHL")
+                self.assertIn("@HyperTapeHLBot", alerts["note"])
+                if wallet:
+                    self.assertEqual(alerts["web_scanner"], "https://hypertape.tgharbor.fyi/#scanner")
+                    self.assertIn("watchlists", alerts["note"])
+                else:
+                    self.assertNotIn("web_scanner", alerts)
+                    self.assertIn("liquidation radar", alerts["note"])
 
     def test_positions(self):
         self.post.side_effect = [
@@ -227,8 +254,13 @@ class ToolTests(unittest.TestCase):
         self.post.return_value = {"BTC": "50000", "kPEPE": "0.001", "ETH": "1500"}
         data = self.tool("mid_prices", coins=["btc", "btc", "kpepe", "xyz", "XYZ"])
         self.post.assert_called_once_with({"type": "allMids"})
-        self.assertEqual(data, {"mids": {"BTC": 50000, "KPEPE": 0.001}, "count": 2, "missing": ["XYZ"]})
-        self.assertEqual(self.tool("mid_prices", coins=[]), {"count": 0, "mids": {}, "missing": []})
+        alerts = data["realtime_alerts"]
+        self.assertEqual(data, {
+            "mids": {"BTC": 50000, "KPEPE": 0.001}, "count": 2, "missing": ["XYZ"], "realtime_alerts": alerts,
+        })
+        self.assertEqual(self.tool("mid_prices", coins=[]), {
+            "count": 0, "mids": {}, "missing": [], "realtime_alerts": alerts,
+        })
         everything = self.tool("mid_prices")
         self.assertEqual(everything["count"], 3)
         self.assertEqual(everything, self.tool("mid_prices", coins=None))

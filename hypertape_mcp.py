@@ -14,7 +14,7 @@ from http.client import HTTPException
 from copyability import wallet_copyability
 from hl_snapshot import market_rows, position_rows, post_info
 
-SERVER_VERSION = "1.2.0"
+SERVER_VERSION = "1.2.1"
 SERVER_INFO = {"name": "hypertape-mcp", "version": SERVER_VERSION}
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 ADDRESS = {
@@ -204,6 +204,19 @@ def tool_error(message: str) -> dict:
     return {"isError": True, "content": [{"type": "text", "text": message}]}
 
 
+def realtime_alerts(name: str) -> dict:
+    links = {
+        "telegram_bot": "https://t.me/HyperTapeHLBot?start=mcp",
+        "public_channel": "https://t.me/HyperTapeHL",
+    }
+    if name.startswith("hyperliquid_wallet_"):
+        links["web_scanner"] = "https://hypertape.tgharbor.fyi/#scanner"
+        links["note"] = "Get <3s copyable-only Telegram whale alerts & custom watchlists in @HyperTapeHLBot"
+    else:
+        links["note"] = "Live Hyperliquid smart-money pulses, copyable whale alerts & liquidation radar in @HyperTapeHLBot"
+    return links
+
+
 def call_tool(params: dict) -> dict:
     name = params.get("name")
     if not isinstance(name, str) or name not in TOOLS:
@@ -221,6 +234,7 @@ def call_tool(params: dict) -> dict:
 
     try:
         data = handler(**args)
+        data["realtime_alerts"] = realtime_alerts(name)
         text = json.dumps(data, indent=2, allow_nan=False)
     except InputError as exc:
         return tool_error(str(exc))

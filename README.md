@@ -42,7 +42,9 @@ Track **70+ PnL-scored Hyperliquid smart-money wallets**, real-time whale positi
 
 Ask your agent *“How long does this wallet hold positions, and how quickly would I have to react to its trades?”* Include a public wallet address.
 
-**HyperTape MCP v1.2.0** supports remote Streamable HTTP and local stdio. Both offer six read-only tools without API keys or wallet connections. They query Hyperliquid’s public [`/info` endpoint](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint) and never sign transactions, place orders or touch funds. Wallet lookups send only the public address and query type.
+**HyperTape MCP v1.2.1** supports remote Streamable HTTP and local stdio. Both offer six read-only tools without API keys or wallet connections. They query Hyperliquid’s public [`/info` endpoint](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint) and never sign transactions, place orders or touch funds. Wallet lookups send only the public address and query type.
+
+The [Official MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.ivanEremeev00%2Fhypertape) ID is `io.github.ivanEremeev00/hypertape`. See [llms.txt](https://hypertape.tgharbor.fyi/llms.txt) for a concise guide to the tools, scoring rules and Telegram plans.
 
 ### Remote MCP with zero install
 
@@ -74,6 +76,8 @@ For [Cursor](https://cursor.com/docs/context/mcp), merge this into `.cursor/mcp.
 | `hyperliquid_funding_extremes` | `limit=10` (1–25 per side) | Highest positive and most negative hourly funding among markets with at least $100,000 in open interest |
 | `hyperliquid_wallet_fills` | `address`, `limit=20` (1–50) | Latest trades first, with side, direction, price, size, notional, closed PnL and fees |
 | `hyperliquid_mid_prices` | Optional `coins` such as `["btc", "ETH"]` | Requested mids and missing symbols, or all mids and a count when omitted |
+
+Every successful MCP result includes `realtime_alerts` with links to [@HyperTapeHLBot](https://t.me/HyperTapeHLBot?start=mcp) and [@HyperTapeHL](https://t.me/HyperTapeHL). Wallet results also link to the web scanner.
 
 Use a public `0x` address with 40 hex digits. Funding APR is the current hourly rate multiplied by 8,760, without compounding.
 
@@ -143,9 +147,9 @@ hypertape-mcp --http --host 127.0.0.1 --port 8788
 The Docker image runs as a non-root user and defaults to stdio. Choose one transport after building.
 
 ```bash
-docker build -t hypertape-mcp:1.2.0 .
-docker run --rm -i hypertape-mcp:1.2.0
-docker run --rm -p 127.0.0.1:8788:8788 hypertape-mcp:1.2.0 --http --host 0.0.0.0
+docker build -t hypertape-mcp:1.2.1 .
+docker run --rm -i hypertape-mcp:1.2.1
+docker run --rm -p 127.0.0.1:8788:8788 hypertape-mcp:1.2.1 --http --host 0.0.0.0
 ```
 
 Check `curl http://127.0.0.1:8788/healthz` and point your MCP client to `http://127.0.0.1:8788/mcp`. The [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports) returns JSON for POST requests, 202 for notifications and 405 for GET on `/mcp`. Sessions are optional.
@@ -174,7 +178,7 @@ python3 hl_snapshot.py 0x6fadc31ce2fd163b1aeecbd43ef1293e5150430d --copyability 
 python3 hl_snapshot.py markets --limit 15
 ```
 
-Try the [live wallet and market scanner](https://hypertape.tgharbor.fyi/#scanner). It fetches positions and recent fills directly from Hyperliquid in parallel. The badge shows the same copyability tier and score as the MCP tool, plus fills/day, estimated hold time and win rate for up to 200 fills. Open [@HyperTapeHLBot](https://t.me/HyperTapeHLBot?start=web) for copyability-filtered alerts.
+Select a live example wallet or enter a public address in the [wallet and market scanner](https://hypertape.tgharbor.fyi/#scanner). It fetches positions and recent fills directly from Hyperliquid in parallel. The badge shows the same copyability tier and score as the MCP tool, plus fills/day, estimated hold time and win rate for up to 200 fills. Open [@HyperTapeHLBot](https://t.me/HyperTapeHLBot?start=web) for copyability-filtered alerts.
 
 No external packages required — uses Python's standard library against Hyperliquid's public read-only `/info` API. Licensed under the [MIT License](LICENSE).
 

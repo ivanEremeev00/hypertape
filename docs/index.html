@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b0f17">
-  <meta name="description" content="Follow Hyperliquid whale trades, track wallets and spot liquidation risk in Telegram. Open HyperTape for a free market snapshot and a 24-hour Pro trial.">
+  <meta name="description" content="Check Hyperliquid copyability and open positions with a free wallet scanner. Track whale trades in Telegram or connect to six read-only MCP tools.">
   <link rel="canonical" href="https://hypertape.tgharbor.fyi/">
   <link rel="icon" type="image/png" href="/assets/avatar.png">
   <meta property="og:type" content="website">
@@ -17,7 +17,56 @@
   <meta name="twitter:title" content="HyperTape — Hyperliquid Smart Money &amp; Liquidation Radar">
   <meta name="twitter:description" content="Live Hyperliquid whale alerts, smart-money positioning heatmaps &amp; liquidation radar in Telegram.">
   <meta name="twitter:image" content="https://hypertape.tgharbor.fyi/og.png">
-  <title>HyperTape — Hyperliquid whale alerts in Telegram</title>
+  <title>HyperTape — Hyperliquid whale tracker, Telegram alerts &amp; MCP</title>
+  <link rel="describedby" href="https://hypertape.tgharbor.fyi/llms.txt">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "SoftwareApplication",
+          "name": "HyperTape",
+          "url": "https://hypertape.tgharbor.fyi/",
+          "applicationCategory": "FinanceApplication",
+          "operatingSystem": "Web",
+          "description": "Hyperliquid whale tracker with a wallet scanner, a copy trading filter, Telegram alerts and a read-only MCP server.",
+          "keywords": [
+            "Hyperliquid whale tracker",
+            "Hyperliquid copy trading filter",
+            "Hyperliquid MCP server",
+            "Hyperliquid copyability"
+          ],
+          "offers": {
+            "@type": "Offer",
+            "name": "Free scanner and MCP tools",
+            "price": "0",
+            "priceCurrency": "USD"
+          }
+        },
+        {
+          "@type": "FAQPage",
+          "mainEntity": [
+            {
+              "@type": "Question",
+              "name": "How does the Hyperliquid copy trading filter work?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "HyperTape checks the latest 200 fills for trading frequency and median holding time. The Copyability Score flags fast activity and highlights slower swing and position traders. It measures time to react, without predicting returns."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Do I need an API key for the Hyperliquid MCP server?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "No. Connect to https://hypertape.tgharbor.fyi/mcp over Streamable HTTP or run locally over stdio. All six tools read public data without a wallet connection."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  </script>
   <style>
     :root {
       color-scheme: dark;
@@ -137,6 +186,7 @@
     .scan-form button { cursor: pointer; font-family: inherit; font-size: 15px }
     .scan-form button:not(.primary, :hover) { background: var(--panel) }
     .scan-presets { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 20px; font-size: 13px; color: var(--muted) }
+    .scan-presets .chip { border-radius: 999px; padding: 8px 14px }
     .chip {
       padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line);
       background: var(--panel); color: var(--white); font-size: 12px; cursor: pointer;
@@ -188,6 +238,10 @@
     #mcp .tools li { padding-block: 0 }
     #mcp a { font-size: 14px; font-weight: bold; color: var(--green) }
     #mcp a:hover { text-decoration: underline }
+    .mcp-links { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: baseline; margin-bottom: 20px; overflow-wrap: anywhere }
+    #mcp details { border-top: 1px solid var(--line); padding-block: 10px; font-size: 14px }
+    #mcp summary { cursor: pointer }
+    #mcp details p { margin-top: 8px; overflow-wrap: anywhere }
     #pricing h2 { font-size: clamp(36px, 3.8vw, 50px); margin-block: 15px }
     .plans { gap: 18px; margin: 36px 0 22px }
     .plans article {
@@ -239,6 +293,8 @@
       .scan-out { padding: 14px }
       .scan-form input { min-width: 0 }
       .scan-form button { flex: 1; padding-inline: 8px }
+      .scan-presets span { flex-basis: 100% }
+      .scan-presets .chip { min-height: 40px }
       .scan-summary { gap: 6px 16px }
       .copyability { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 12px }
       .tier { font-size: 11px; padding: 4px 6px; text-align: center }
@@ -383,18 +439,18 @@
         <button class="button primary" type="submit">Inspect wallet</button>
         <button class="button" type="button" id="load-markets">Top OI &amp; Funding</button>
       </form>
-      <div class="scan-presets">
-        <span>Quick check:</span>
-        <button class="chip" type="button" data-addr="0x010461c14e146ac35fe42271bdc1134ee31c703a">HLP Vault</button>
-        <button class="chip" type="button" data-addr="0x6fadc31ce2fd163b1aeecbd43ef1293e5150430d">Sample Whale</button>
+      <div class="scan-presets" role="group" aria-labelledby="example-label">
+        <span id="example-label">Try live example wallet</span>
+        <button class="chip" type="button" data-addr="0xce508465b243216fcf372d3146fd62e8f7a7b8e2">0xce50…b8e2</button>
+        <button class="chip" type="button" data-addr="0xfc667adba8d4837586078f4fdcdc29804337ca06">0xfc66…ca06</button>
       </div>
       <div class="scan-out" id="scan-out" aria-live="polite">
-        <p>Click <strong>Top OI &amp; Funding</strong> or paste any <code>0x…</code> Hyperliquid address to inspect live open positions, leverage, unrealized PnL, and liquidation distance.</p>
+        <p>Choose an example to see its live Copyability Score, open positions, unrealized PnL and liquidation distances.</p>
       </div>
     </section>
 
     <section id="mcp" class="wrap" aria-labelledby="mcp-title">
-      <p class="eyebrow">MCP v1.2.0 · Six read-only tools</p>
+      <p class="eyebrow">MCP v1.2.1 · Six read-only tools</p>
       <h2 id="mcp-title">Connect your AI agent to Hyperliquid</h2>
       <p>Ask “How long does this wallet hold trades, and what positions are open now?”</p>
       <div class="connections">
@@ -422,7 +478,19 @@
           </ul>
         </article>
       </div>
-      <a href="https://github.com/ivanEremeev00/hypertape#mcp-server-for-ai-agents-claude-cursor-windsurf-vs-code">Setup guide &amp; tool reference ↗</a>
+      <div class="mcp-links">
+        <a href="https://github.com/ivanEremeev00/hypertape#mcp-server-for-ai-agents-claude-cursor-windsurf-vs-code">Setup guide &amp; tool reference ↗</a>
+        <a href="https://registry.modelcontextprotocol.io/?q=io.github.ivanEremeev00%2Fhypertape">Official MCP Registry · <code>io.github.ivanEremeev00/hypertape</code></a>
+        <a href="https://hypertape.tgharbor.fyi/llms.txt">llms.txt</a>
+      </div>
+      <details>
+        <summary>How does the Hyperliquid copy trading filter work?</summary>
+        <p>HyperTape checks the latest 200 fills for trading frequency and median holding time. The Copyability Score flags fast activity and highlights slower swing and position traders. It measures time to react, without predicting returns.</p>
+      </details>
+      <details>
+        <summary>Do I need an API key for the Hyperliquid MCP server?</summary>
+        <p>No. Connect to https://hypertape.tgharbor.fyi/mcp over Streamable HTTP or run locally over stdio. All six tools read public data without a wallet connection.</p>
+      </details>
     </section>
 
     <section id="pricing" class="wrap" aria-labelledby="plans">
@@ -622,7 +690,7 @@
             html += "</tbody></table></div>";
           }
           html += '<div class="scan-cta"><p>Score reflects trading pace. Win rate counts fills with nonzero closed PnL.</p>'
-            + '<a class="button primary" href="https://t.me/HyperTapeHLBot?start=web">Get copyability-filtered live alerts in @HyperTapeHLBot →</a></div>';
+            + '<a class="button primary" href="https://t.me/HyperTapeHLBot?start=scanner">Track this wallet in @HyperTapeHLBot (&lt;3s alerts)</a></div>';
           out.innerHTML = html;
         } catch (err) {
           if (id !== scanId) return;

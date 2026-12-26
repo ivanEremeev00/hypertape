@@ -113,6 +113,7 @@ class CopyabilityTests(unittest.TestCase):
     def test_cli_and_mcp_use_same_scoring(self):
         fills = [fill(i * 60) for i in range(30)]
         expected = self.evaluate(fills, max_fills=20)
+        expected.pop("realtime_alerts")  # Only MCP responses include alert links.
         upstream = [fills, {"assetPositions": [{"position": {"szi": "-2"}}]}]
         args = ["hypertape-cli", ADDRESS, "--copyability", "--max-fills", "20", "--json"]
         output = io.StringIO()

@@ -1,0 +1,31 @@
+# HyperTape
+
+> HyperTape is a Hyperliquid whale tracker with a public wallet scanner, a read-only MCP server for perpetual futures data and Telegram alerts. The scanner and MCP tools are free and require no API key or wallet connection.
+
+The Copyability Score (0–100) estimates how much time a follower might have to react. Higher scores indicate slower trading. The score cannot predict returns or identify bots with certainty.
+
+The scanner and MCP tool use the latest 200 fills by default. They count partial fills separately and estimate fills per day over a minimum window of one hour. For each coin, the latest opening or increase is paired with the next reduction or close to estimate median holding time.
+
+The first matching rule applies. Fewer than three fills give insufficient data. At least 80 fills per day or a median hold under five minutes suggests high-frequency trading (HFT). At least 20 fills per day or a hold under 30 minutes suggests scalping. Among remaining wallets, fewer than five fills per day or a hold of at least four hours indicates a copyable position trader. The rest are classified as copyable swing traders.
+
+## Hyperliquid MCP server
+
+- [Remote MCP endpoint](https://hypertape.tgharbor.fyi/mcp) uses Streamable HTTP.
+- [Official MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.ivanEremeev00%2Fhypertape) ID is `io.github.ivanEremeev00/hypertape`.
+- [Setup and tool reference](https://github.com/ivanEremeev00/hypertape#available-tools) covers remote access and local stdio.
+
+## Read-only tools
+
+- [hyperliquid_wallet_copyability](https://github.com/ivanEremeev00/hypertape#reading-a-copyability-score) scores recent trading pace and reports holding time, win rate and closed PnL.
+- [hyperliquid_wallet_positions](https://github.com/ivanEremeev00/hypertape#available-tools) lists open perpetual positions, margin usage and liquidation distances.
+- [hyperliquid_wallet_fills](https://github.com/ivanEremeev00/hypertape#available-tools) returns recent trades, fees and realized PnL.
+- [hyperliquid_top_markets](https://github.com/ivanEremeev00/hypertape#available-tools) ranks markets by open interest, volume or absolute funding.
+- [hyperliquid_funding_extremes](https://github.com/ivanEremeev00/hypertape#available-tools) finds the highest positive and most negative hourly funding rates.
+- [hyperliquid_mid_prices](https://github.com/ivanEremeev00/hypertape#available-tools) returns midpoints for selected symbols or all markets.
+
+## Scanner and Telegram
+
+- [Live wallet scanner](https://hypertape.tgharbor.fyi/#scanner) checks a public address or example wallet directly in the browser.
+- [Telegram bot @HyperTapeHLBot](https://t.me/HyperTapeHLBot?start=web) offers copyability filters, personal alerts and wallet watchlists.
+- [Public channel @HyperTapeHL](https://t.me/HyperTapeHL) shares whale alerts and market updates.
+- [Telegram Stars pricing](https://hypertape.tgharbor.fyi/#pricing) for 30 days is 1,250 Stars for Pro (15 wallets) or 3,000 Stars for Alpha (50 wallets and group forwarding). Pro has a free 24-hour trial and shorter passes at 150 Stars for 48 hours or 350 Stars for 7 days.
