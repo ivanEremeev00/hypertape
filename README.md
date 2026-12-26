@@ -3,6 +3,8 @@
 [![Open Telegram Bot](https://img.shields.io/badge/Telegram%20Bot-@HyperTapeHLBot-00E599?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/HyperTapeHLBot)
 [![Join Free Channel](https://img.shields.io/badge/Free%20Channel-@HyperTapeHL-1E293B?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/HyperTapeHL)
 [![Live Landing Page](https://img.shields.io/badge/Web-HyperTape%20Overview-0F172A?style=for-the-badge)](https://ivaneremeev00.github.io/hypertape/)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ivaneremeev00-hypertape-8d2ad3a2/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ivaneremeev00-hypertape-8d2ad3a2)
+
 
 Track **70+ PnL-scored Hyperliquid smart-money wallets**, real-time whale position flips, net smart-money positioning across 70+ perps, and liquidation magnet clusters — straight inside Telegram with zero wallet connection required.
 
