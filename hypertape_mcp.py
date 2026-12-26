@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""HyperTape read-only MCP server. Run with python3 hypertape_mcp.py over stdio."""
+"""HyperTape read-only MCP server over stdio (default) or Streamable HTTP."""
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import sys
+from contextvars import ContextVar
 from decimal import Decimal
 from http.client import HTTPException
 
+from copyability import wallet_copyability
 from hl_snapshot import market_rows, position_rows, post_info
 
-SERVER_INFO = {"name": "hypertape-mcp", "version": "1.1.0"}
+SERVER_VERSION = "1.2.0"
+SERVER_INFO = {"name": "hypertape-mcp", "version": SERVER_VERSION}
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 ADDRESS = {
     "type": "string",
@@ -20,6 +24,13 @@ ADDRESS = {
 }
 SORTS = ("open_interest", "volume", "funding_abs")
 TOOLS = {}
+INFO_CACHE = ContextVar("info_cache", default=None)
+
+
+def fetch_info(payload: dict):
+    """Only HTTP requests share a cache. Local stdio keeps fetching fresh snapshots."""
+    cache = INFO_CACHE.get()
+    return cache.fetch(payload, post_info) if cache else post_info(payload)
 
 
 def tool(*, required=(), **properties):
@@ -65,7 +76,7 @@ def clamp(limit: int, maximum: int) -> int:
 def hyperliquid_wallet_positions(address: str) -> dict:
     """Get account value, margin used as a percentage of equity and open perps by descending notional."""
     check_address(address)
-    state = post_info({"type": "clearinghouseState", "user": address})
+    state = fetch_info({"type": "clearinghouseState", "user": address})
     margin = state["marginSummary"]
     value = float(margin["accountValue"])
     used = float(margin["totalMarginUsed"])
@@ -83,7 +94,7 @@ def hyperliquid_wallet_positions(address: str) -> dict:
             prices[p["coin"]] = abs(Decimal(str(p["positionValue"]))) / size
         else:
             if mids is None:
-                mids = post_info({"type": "allMids"})
+                mids = fetch_info({"type": "allMids"})
             prices[p["coin"]] = mids[p["coin"]]
 
     return {
@@ -97,7 +108,7 @@ def hyperliquid_wallet_positions(address: str) -> dict:
 
 
 def markets(min_oi_usd: float = 0) -> list[dict]:
-    data = post_info({"type": "metaAndAssetCtxs"})
+    data = fetch_info({"type": "metaAndAssetCtxs"})
     return market_rows(data, min_oi_usd=min_oi_usd, funding_digits=8)
 
 
@@ -133,8 +144,8 @@ def hyperliquid_wallet_fills(address: str, limit: int = 20) -> dict:
     """Get the latest wallet fills, newest first, including direction, price, size, realized PnL and fees."""
     check_address(address)
     limit = clamp(limit, 50)
-    fills = post_info({"type": "userFills", "user": address})
-    fills.sort(key=lambda f: int(f["time"]), reverse=True)
+    fills = fetch_info({"type": "userFills", "user": address})
+    fills = sorted(fills, key=lambda f: int(f["time"]), reverse=True)
     rows = []
     for fill in fills[:limit]:
         px, sz = float(fill["px"]), float(fill["sz"])
@@ -157,6 +168,17 @@ def hyperliquid_wallet_fills(address: str, limit: int = 20) -> dict:
     return {"address": address, "fills": rows}
 
 
+@tool(address=ADDRESS, required=("address",), max_fills={
+    "type": "integer", "minimum": 20, "maximum": 500, "default": 200,
+})
+def hyperliquid_wallet_copyability(address: str, max_fills: int = 200) -> dict:
+    """Estimate real-time copyability from recent fill cadence and holding times, with volume and closed PnL."""
+    check_address(address)
+    if type(max_fills) is not int:
+        raise InputError("max_fills must be an integer.")
+    return wallet_copyability(address, max_fills, fetch_info)
+
+
 @tool(coins={
     "type": ["array", "null"],
     "items": {"type": "string", "minLength": 1},
@@ -168,7 +190,7 @@ def hyperliquid_mid_prices(coins: list[str] | None = None) -> dict:
         not isinstance(coins, list) or not all(isinstance(c, str) and c.strip() for c in coins)
     ):
         raise InputError("coins must be a list of non-empty strings or null.")
-    mids = post_info({"type": "allMids"})
+    mids = fetch_info({"type": "allMids"})
     if coins is None:
         return {"count": len(mids), "mids": {c: float(px) for c, px in mids.items()}}
 
@@ -213,7 +235,7 @@ def rpc_error(request_id, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
 
 
-def handle_request(request) -> dict | None:
+def handle_request(request, *, default_protocol=PROTOCOLS[0]) -> dict | None:
     if (
         not isinstance(request, dict)
         or request.get("jsonrpc") != "2.0"
@@ -234,7 +256,7 @@ def handle_request(request) -> dict | None:
     if method == "initialize":
         version = params.get("protocolVersion")
         result = {
-            "protocolVersion": version if version in PROTOCOLS else PROTOCOLS[0],
+            "protocolVersion": version if version in PROTOCOLS else default_protocol,
             "capabilities": {"tools": {}},
             "serverInfo": SERVER_INFO,
         }
@@ -244,6 +266,8 @@ def handle_request(request) -> dict | None:
         result = {"tools": [spec for spec, _ in TOOLS.values()]}
     elif method == "tools/call":
         result = call_tool(params)
+    elif method in ("prompts/list", "resources/list"):
+        result = {method.split("/")[0]: []}
     else:
         return rpc_error(request_id, -32601, "Method not found")
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
@@ -253,20 +277,34 @@ def reject_constant(token: str):
     raise ValueError(f"Invalid JSON number: {token}")
 
 
+def dispatch(request, **kwargs) -> dict | None:
+    try:
+        return handle_request(request, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - final JSON-RPC exception boundary
+        # A failed request must not take down the client connection.
+        print(f"HyperTape internal error: {exc}", file=sys.stderr)
+        request_id = request.get("id") if isinstance(request, dict) else None
+        return rpc_error(request_id, -32603, "Internal error")
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--http", action="store_true", help="Serve Streamable HTTP instead of stdio.")
+    parser.add_argument("--host", default="127.0.0.1", help="HTTP bind address (default 127.0.0.1).")
+    parser.add_argument("--port", type=int, default=8788, help="HTTP port (default 8788).")
+    args = parser.parse_args()
+    if args.http:
+        from hypertape_http import serve
+        serve(args.host, args.port)
+        return 0
+
     for line in sys.stdin.buffer:
         try:
             request = json.loads(line, parse_constant=reject_constant)
         except (ValueError, RecursionError):
             response = rpc_error(None, -32700, "Parse error")
         else:
-            try:
-                response = handle_request(request)
-            except Exception as exc:
-                # A failed request must not take down the client connection.
-                print(f"HyperTape internal error: {exc}", file=sys.stderr)
-                request_id = request.get("id") if isinstance(request, dict) else None
-                response = rpc_error(request_id, -32603, "Internal error")
+            response = dispatch(request)
         if response is not None:
             print(json.dumps(response, allow_nan=False), flush=True)
     return 0

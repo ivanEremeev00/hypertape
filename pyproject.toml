@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hypertape-mcp"
-version = "1.1.0"
-description = "Read-only Hyperliquid wallet and market data over MCP stdio and the command line"
+version = "1.2.0"
+description = "Read-only Hyperliquid wallet and market data over MCP (stdio and Streamable HTTP) and the command line"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -20,7 +20,7 @@ hypertape-mcp = "hypertape_mcp:main"
 hypertape-cli = "hl_snapshot:main"
 
 [tool.setuptools]
-py-modules = ["hl_snapshot", "hypertape_mcp"]
+py-modules = ["hl_snapshot", "hypertape_mcp", "hypertape_http", "copyability"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

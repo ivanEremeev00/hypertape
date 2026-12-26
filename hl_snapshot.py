@@ -4,6 +4,7 @@
 Usage:
     python3 hl_snapshot.py 0x6fadc31ce2fd163b1aeecbd43ef1293e5150430d
     python3 hl_snapshot.py 0x6fadc31ce2fd163b1aeecbd43ef1293e5150430d --json
+    python3 hl_snapshot.py 0x6fadc31ce2fd163b1aeecbd43ef1293e5150430d --copyability
     python3 hl_snapshot.py markets [--limit 15] [--json]
 
 For 24/7 real-time alerts across 70+ PnL-scored Hyperliquid smart-money wallets,
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import urllib.request
 
@@ -29,7 +31,7 @@ def post_info(payload: dict):
         headers={"Content-Type": "application/json", "User-Agent": "hypertape-cli/1.0"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with urllib.request.urlopen(req, timeout=12) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -128,6 +130,26 @@ def inspect_wallet(addr: str, as_json: bool) -> int:
     return 0
 
 
+def inspect_copyability(addr: str, max_fills: int, as_json: bool) -> int:
+    # Keep the original snapshot commands runnable from this file alone.
+    from copyability import wallet_copyability
+
+    data = wallet_copyability(addr, max_fills, post_info)
+    if as_json:
+        print(json.dumps(data, indent=2, allow_nan=False))
+        return 0
+    hold = data["estimated_hold_minutes"]
+    wins = data["win_rate_pct"]
+    score = f"{data['copyability_score']}/100" if data["fills_analyzed"] >= 3 else "n/a"
+    print(f"{data['classification']} ({score}) — {addr}")
+    print(data["verdict_summary"])
+    print(f"Fills analyzed: {data['fills_analyzed']} | Fills/day: {data['fills_per_day']}")
+    print(f"Estimated hold: {hold} min" if hold is not None else "Estimated hold: n/a")
+    print(f"Win rate: {wins}%" if wins is not None else "Win rate: n/a")
+    print(data["next_step"])
+    return 0
+
+
 def fmt_px(val: float) -> str:
     if val >= 1000:
         return f"${val:,.2f}"
@@ -199,9 +221,17 @@ def main() -> int:
     )
     parser.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
     parser.add_argument("--limit", type=int, default=15, help="Rows to show in 'markets' mode.")
+    parser.add_argument("--copyability", action="store_true", help="Estimate wallet copyability from recent fills.")
+    parser.add_argument("--max-fills", type=int, help="Sample for --copyability (default 200, clamped to 20–500).")
     args = parser.parse_args()
 
     target = args.target.strip()
+    if args.copyability:
+        if not re.fullmatch(r"0x[0-9a-fA-F]{40}", target):
+            parser.error("--copyability requires a public 0x wallet address with 40 hex digits.")
+        return inspect_copyability(target, 200 if args.max_fills is None else args.max_fills, args.json)
+    if args.max_fills is not None:
+        parser.error("--max-fills requires --copyability.")
     if target.lower() == "markets":
         return inspect_markets(args.limit, args.json)
     if target.startswith("0x") and len(target) == 42:

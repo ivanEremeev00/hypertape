@@ -13,11 +13,11 @@ from urllib.error import URLError
 import hl_snapshot
 import hypertape_mcp as mcp
 
-
 ADDRESS = "0x" + "aB" * 20
 SERVER = Path(__file__).resolve().parents[1] / "hypertape_mcp.py"
 TOOLS = {
     "hyperliquid_wallet_positions",
+    "hyperliquid_wallet_copyability",
     "hyperliquid_top_markets",
     "hyperliquid_funding_extremes",
     "hyperliquid_wallet_fills",
@@ -73,10 +73,10 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(replies[0]["result"], {
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "hypertape-mcp", "version": "1.1.0"},
+            "serverInfo": {"name": "hypertape-mcp", "version": "1.2.0"},
         })
         tools = replies[1]["result"]["tools"]
-        self.assertEqual(len(tools), 5)
+        self.assertEqual(len(tools), 6)
         self.assertEqual({t["name"] for t in tools}, TOOLS)
         for t in tools:
             self.assertTrue(t["description"])
@@ -247,7 +247,7 @@ class ToolTests(unittest.TestCase):
                 self.assertEqual(len(self.tool(name, limit=-5, **args)[key]), 1)
 
     def test_invalid_addresses_do_not_touch_network(self):
-        for name in ("hyperliquid_wallet_fills", "hyperliquid_wallet_positions"):
+        for name in ("hyperliquid_wallet_fills", "hyperliquid_wallet_positions", "hyperliquid_wallet_copyability"):
             for address in [None, 42, "0x1", "0x" + "g" * 40, "1x" + "0" * 40, ADDRESS + "\n", ADDRESS + "1"]:
                 with self.subTest(tool=name, address=address):
                     result = self.rpc(name, {"address": address})
