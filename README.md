@@ -63,7 +63,7 @@ hypertape-copy status
 
 `init` writes `config.toml` and a new **agent key** in `agent.key`, both in `~/.config/hypertape-copy` with mode 600. Live trading refuses either file if other users can access it. An agent can trade for your account but cannot withdraw. Only live commands read the key. Never put your main wallet key in either file: the bot refuses to run with it.
 
-**Use a Hyperliquid account that only this bot trades.** Hyperliquid merges all trades of an account into one position per coin. The bot works out its own share from the fill history and compares size and average entry price, but that is not proof. If you close its position and open one of the same size at the same price before Hyperliquid lists those fills, the bot takes yours for its own and may close it.
+**Use a Hyperliquid account that only this bot trades.** Hyperliquid merges all trades of an account into one position per coin. The bot works out its own share from the fill history and compares size and average entry price, but that is not proof. If you close its position and open one of the same size at the same or nearly the same price before Hyperliquid lists those fills, the bot takes yours for its own and may close it.
 
 Use `--leader 0x…` for a wallet that is not in the feed.
 
@@ -75,13 +75,13 @@ Use `--leader 0x…` for a wallet that is not in the feed.
 
 Agent approvals expire. The bot warns 14, 7 and 1 days before. To renew, stop the bot, run `hypertape-copy init --rotate-agent` and approve the new agent. Rotation writes the new key to a new file and leaves the old one alone.
 
-**Renew before the approval ends.** A key whose approval expired, was removed or was repeated is retired for good and signs nothing more, exits included. Until a new agent runs, open positions are yours to manage by hand. The connect page refuses to approve the same agent twice. Approving a new agent replaces the old one, so use one bot per account.
+**Renew before the approval ends.** A key whose approval expired, was removed or was repeated is retired for good and signs nothing more, exits included. Until a new agent runs, open positions are yours to manage by hand. The connect page refuses an agent that Hyperliquid lists or that was approved in the same browser before. It cannot know every removed agent, so always create a new one. Approving a new agent replaces the old one, so use one bot per account.
 
 ### Stop
 
 | Command | Effect |
 | --- | --- |
-| `hypertape-copy kill` | Stops every bot of this user, cancels open bot orders and reads them again to confirm. It exits with an error if anything is unresolved, or if an open order carries a bot ID that is not in this bot's records. The bot never cancels such an order. **Positions stay open.** Creating `~/.local/state/hypertape-copy/KILL` also stops a running bot. |
+| `hypertape-copy kill` | Stops every bot of this user, cancels open bot orders and reads them again to confirm. It exits with an error if anything is unresolved, if the trading history is missing, or if an open order carries a bot ID that is not in this bot's records. The bot never cancels such an order. **Positions stay open.** Creating `~/.local/state/hypertape-copy/KILL` also stops a running bot. |
 | `hypertape-copy flatten --confirm` | Closes every bot-owned position with reduce-only orders. Without `--confirm` it only lists them. Stop the bot first. In live mode this needs no `--live` flag and no fee approval. |
 | `hypertape-copy resume` | Clears the kill switch and any halt. `--release COIN` also hands that coin's position over to you. `--accept-lost-history` continues after the trading history was lost. |
 
@@ -105,13 +105,14 @@ Exits may be larger than `max_order_usd`, because they only reduce a bot-owned p
 
 ### How it copies
 
-- **Sizing.** A leader position worth 10% of the leader's equity becomes 10% of yours, before limits. Several leaders share your equity equally. Leader equity counts perps value, or USDC in unified accounts. Other spot tokens and vaults are ignored, which can make a leader look smaller and your copy larger, up to your limits.
+- **First start.** If the account already holds positions at the first live start, the bot cannot know who opened them. It opens nothing until you run `hypertape-copy resume --accept-lost-history`, then starts on the next UTC day. An empty account starts at once.
+- **Sizing.** A leader position worth 10% of the leader's equity becomes 10% of yours, before limits. Several leaders share your equity equally. Leader equity counts perps value, or USDC in unified accounts. Other spot tokens and vaults are ignored, which can make a leader look smaller and your copy larger, up to your limits. If your equity falls before an entry is filled, the rest of that entry shrinks with it.
 - **Only new changes.** Positions a leader already holds at start are skipped, and so are trades opened while the bot was offline. If a leader closes a copied position while the bot is offline, the bot closes its part on the next start.
 - **Your own trades.** The bot works out its share of each position from the account's fills. It does not enter a coin where you have a position or an open order, and it plans to close no more than its own share. If its size or average entry price does not match the fill history, the bot leaves that coin alone and halts after two minutes. If you close a copied position by hand, it is not reopened.
-- **Missing data means hold.** If a leader cannot be read, is stale or shows zero equity, its copied positions stay as they are. The same applies to data older than what the bot already used. No order is sent on account data older than 6 seconds or leader data older than 60 seconds. Portfolio margin accounts are not supported.
+- **Missing data means hold.** If a leader cannot be read, is stale or shows zero equity, its copied positions stay as they are. The same applies to data older than what the bot already used. No order is sent on account data older than 6 seconds, by your clock and by Hyperliquid's, or on leader data older than 60 seconds. Keep your clock in sync. Portfolio margin accounts are not supported.
 - **Unknown orders.** If a reply is lost, the bot opens nothing new until order status, fills and position agree. It never resends blindly.
 - **One history per account.** Trades, PnL and halts live in `~/.local/state/hypertape-copy`. If that history is deleted or restored from a backup, new entries stop, and positions it no longer knows count as yours. Check the account, then run `hypertape-copy resume --accept-lost-history`. Entries start again on the next UTC day.
-- **Funding.** After each full hour, new entries wait until the funding of every open position is booked, so the daily loss is never understated. Exits do not wait.
+- **Funding.** After each full hour, new entries wait until the funding of everything the bot held at that moment is booked, so the daily loss is never understated. Exits do not wait.
 - **Feed wallets.** A wallet in `feed_leaders` that loses its Swing or Intraday badge gets no new entries. Exits continue. The feed only validates wallets. It cannot start trades or change limits.
 - **Orders.** Entries set isolated margin and send immediate-or-cancel limit orders. Orders under Hyperliquid's $10 minimum wait until the difference is large enough.
 

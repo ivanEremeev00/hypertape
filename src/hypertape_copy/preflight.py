@@ -55,6 +55,11 @@ def check_approvals(config: Config, info: InfoClient, now_ms: int, live: bool = 
     if not config.agent_address:
         raise LiveRefused("No agent_address in the config. Create an agent with: hypertape-copy init")
     agent, history = config.agent_address, SignerHistory(config.network)
+    try:
+        if live:
+            history.check(agent, now_ms)
+    except KeyRefused as error:
+        raise LiveRefused(str(error)) from None
     valid_until = info.agents(config.account_address).get(agent)
     if valid_until is None:
         if live:

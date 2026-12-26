@@ -21,6 +21,8 @@ from .config import write_private
 
 ZERO = Decimal(0)
 DAY_MS = 86_400_000
+HOUR_MS = 3_600_000
+FUNDING_WINDOW_MS = 1_000  # funding is charged within this time after the full hour
 VERSION = 3
 # Client order IDs start with "HTPC". The bot can recognize its own orders even without its database.
 CLOID_PREFIX = "0x48545043"
@@ -289,6 +291,9 @@ class State:
             self._add("fees", bot_fee)
             if time_ms < int(self.get("day_ms", "0")):
                 self.put("day_ms", 0)  # it belongs to an earlier day, so today's start must be computed again
+            charged_ms = time_ms - FUNDING_WINDOW_MS
+            if bot_change and charged_ms < int(self.get("funding_hour", "0")):
+                self.put("funding_hour", charged_ms // HOUR_MS * HOUR_MS)  # check the funding after it again
             if new:
                 self.db.execute("INSERT OR REPLACE INTO owned VALUES (?, ?, ?)", (coin, str(new), str(entry)))
             else:
@@ -313,15 +318,36 @@ class State:
         ).fetchone()
         return (Decimal(row[0]), Decimal(row[1])) if row else (ZERO, ZERO)
 
-    def book_funding(self, key: str, coin: str, time_ms: int, amount: Decimal) -> None:
-        with self.transaction():
-            added = self.db.execute(
-                "INSERT OR IGNORE INTO funding VALUES (?, ?, ?, ?)", (key, coin, time_ms, str(amount))
+    def funding_due(self, hour: int) -> dict[str, Decimal]:
+        """Coins that the bot may have held when an hour's funding was charged, and the largest value held."""
+        out = {}
+        later = self.db.execute("SELECT DISTINCT coin FROM fills WHERE time_ms >= ?", (hour,))
+        for coin in set(self.owned()) | {row["coin"] for row in later}:
+            within = self.db.execute(
+                "SELECT owned_after, px FROM fills WHERE coin = ? AND time_ms > ? AND time_ms < ?",
+                (coin, hour, hour + FUNDING_WINDOW_MS),
             )
-            if added.rowcount:
-                self._add("funding", amount)
-                if time_ms < int(self.get("day_ms", "0")):
-                    self._add("day_value", amount)
+            held = [self.last_fill(coin, hour), *((Decimal(r[0]), Decimal(r[1])) for r in within)]
+            value = max(abs(size) * price for size, price in held)
+            if value:
+                out[coin] = value
+        return out
+
+    def has_funding(self, coin: str, hour: int) -> bool:
+        query = "SELECT 1 FROM funding WHERE coin = ? AND time_ms >= ? AND time_ms < ?"
+        return self.db.execute(query, (coin, hour, hour + HOUR_MS)).fetchone() is not None
+
+    def book_funding(self, key: str, coin: str, time_ms: int, amount: Decimal) -> None:
+        """Book the bot's share of a payment. Booking it again corrects the share, once late fills are known."""
+        with self.transaction():
+            old = self.db.execute("SELECT amount FROM funding WHERE key = ?", (key,)).fetchone()
+            change = amount - (Decimal(old[0]) if old else ZERO)
+            if old and not change:
+                return
+            self.db.execute("INSERT OR REPLACE INTO funding VALUES (?, ?, ?, ?)", (key, coin, time_ms, str(amount)))
+            self._add("funding", change)
+            if time_ms < int(self.get("day_ms", "0")):
+                self._add("day_value", change)
 
     def totals(self) -> tuple[Decimal, Decimal, Decimal]:
         """All-time realized PnL, fees paid and funding received."""

@@ -241,8 +241,8 @@ def test_b03_own_resting_orders_block_an_entry(live, world):
 def test_b04_new_orders_count_on_top_of_manual_exposure(world, tmp_path, lost):
     world.equity[ACCOUNT] = D(100)
     bot = Bot(world, tmp_path, live=True, size_multiplier=D(10))
-    world.set(ACCOUNT, "SOL", 4)  # $200
     bot.tick()
+    world.set(ACCOUNT, "SOL", 4)  # $200
     world.set(LEADER, "BTC", "0.16")
     world.set(LEADER, "ETH", "4")
     if lost:

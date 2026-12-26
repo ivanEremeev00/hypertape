@@ -85,20 +85,26 @@ class SignerHistory:
             data[name] = {**(entry or {}), "retired": reason}
             write_private(self.path, json.dumps(data, indent=1), replace=True)
 
-    def accept(self, agent: str, valid_until_ms: int, now_ms: int) -> None:
-        """Record an active approval, or raise if this key must not be used again."""
-        with state.file_lock("signers", wait_s=10):
-            data = self._load()
-            entry = data.setdefault(f"{self.network}:{agent}", {"valid_until": valid_until_ms})
-            known = entry.get("valid_until", valid_until_ms)
-            if not entry.get("retired"):
-                if known <= now_ms:
-                    entry["retired"] = "its approval expired"
-                elif known != valid_until_ms:
-                    entry["retired"] = "it was approved a second time"
-            write_private(self.path, json.dumps(data, indent=1), replace=True)
-        if entry.get("retired"):
+    def check(self, agent: str, now_ms: int) -> None:
+        """Raise if this key must not be used again. Needs no network, so an outage cannot hide an expiry."""
+        entry = self._load().get(f"{self.network}:{agent}", {})
+        reason = entry.get("retired")
+        if not reason and entry.get("valid_until", now_ms + 1) <= now_ms:
+            reason = "its approval expired"
+            self.retire(agent, reason)
+        if reason:
             raise KeyRefused(
-                f"Agent {agent} is retired: {entry['retired']}. Never reuse an agent key. "
+                f"Agent {agent} is retired: {reason}. Never reuse an agent key. "
                 "Create a new one with: hypertape-copy init --rotate-agent"
             )
+
+    def accept(self, agent: str, valid_until_ms: int, now_ms: int) -> None:
+        """Record an active approval, or raise if this key must not be used again."""
+        self.check(agent, now_ms)
+        with state.file_lock("signers", wait_s=10):
+            data = self._load()
+            entry = data.setdefault(f"{self.network}:{agent}", {})
+            if entry.setdefault("valid_until", valid_until_ms) != valid_until_ms:
+                entry["retired"] = "it was approved a second time"
+            write_private(self.path, json.dumps(data, indent=1), replace=True)
+        self.check(agent, now_ms)

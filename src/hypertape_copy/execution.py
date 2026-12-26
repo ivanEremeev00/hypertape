@@ -53,6 +53,10 @@ class Executor:
         self.builder_ok = True
         self.refused: str | None = None  # why this agent may never sign again
 
+    def signing_problem(self) -> str | None:
+        """Why nothing may be signed any more, or None."""
+        return self.refused
+
     def place(self, order: Order, view: View, asset: Asset, allow_killed: bool = False) -> Outcome:
         self.gate.check(order, view, allow_killed)
         intent = self.state.create_intent(
@@ -154,13 +158,21 @@ class LiveExecutor(Executor):
             raise ValueError("Live trading needs an agent key that differs from the account")
         self.info = info
         self.signer = signer
+        self.valid_until_ms = 0  # end of the agent approval. Nothing is signed until it is set, or after it
         self.user = config.account_address
         self._post = post
         self._url = API_URLS[config.network] + "/exchange"
         self._unseen: dict[str, int] = {}  # when an order was first found to be unknown to the exchange
 
+    def signing_problem(self) -> str | None:
+        if not self.refused and self.state.clock_ms() >= self.valid_until_ms:
+            self.refused = "the agent approval expired"
+            log.critical("ALERT: the agent approval expired. Nothing more is signed. Manage open positions by hand")
+        return self.refused
+
     def _exchange(self, action: dict, expires_ms: int | None = None) -> dict:
-        if self.refused:
+        """The only place that signs."""
+        if self.signing_problem():
             raise ApiError(f"signing is off: {self.refused}")
         self.info.budget.charge(1)
         answer = self._post(self._url, self.signer.request(action, expires_ms))
@@ -169,7 +181,7 @@ class LiveExecutor(Executor):
         return answer
 
     def _send(self, intent: Intent, asset: Asset, view: View, allow_killed: bool) -> Outcome:
-        if self.refused:
+        if self.signing_problem():
             return Outcome("rejected", note=f"not sent, {self.refused}")
         if not intent.reduce_only and not self.builder_ok:
             return Outcome("rejected", note="the builder fee is not approved")

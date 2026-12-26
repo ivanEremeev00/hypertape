@@ -102,7 +102,7 @@ def test_content_policy_allows_only_this_script_and_hyperliquid():
     assert "default-src 'none'" in policy
     assert "connect-src https://api.hyperliquid.xyz https://api.hyperliquid-testnet.xyz;" in policy
     assert PAGE.count("<script") == 1 and not re.search(r'src="(?:https?:)?//|@import|\son\w+="', PAGE)
-    assert "innerHTML" not in SCRIPT and "localStorage" not in SCRIPT
+    assert "innerHTML" not in SCRIPT and SCRIPT.count("localStorage.") == 2  # only used agent addresses
 
 
 def test_disclosures():
@@ -119,6 +119,8 @@ def test_disclosures():
 BROWSER = """
 const elements = {}, calls = [], sent = [];
 let agents = [], reply = { status: "ok" };
+let stored = null;
+const localStorage = { getItem: () => stored, setItem: (name, text) => { stored = text; } };
 class Element {
   constructor() { this.value = this.textContent = ""; this.checked = false; this.children = []; this.listeners = {}; }
   addEventListener(name, run) { this.listeners[name] = run; }
@@ -204,13 +206,25 @@ def test_r08_a_listed_agent_cannot_be_approved_again(left_ms, state):
 
 def test_r08_an_agent_is_sent_only_once():
     out = browse(APPROVE + APPROVE)
-    assert len(out["sent"]) == len(out["signed"]) == 1 and not out["ready"] and out["state"] == "Already sent"
+    assert len(out["sent"]) == len(out["signed"]) == 1 and not out["ready"] and "Already sent" in out["state"]
     out = browse(f"reply = null; {APPROVE} reply = {{ status: 'ok' }}; {APPROVE}")  # the answer was lost
     assert len(out["sent"]) == 1 and not out["ready"]
     out = browse(
         f"reply = {{ status: 'err', response: 'Must deposit' }}; {APPROVE} reply = {{ status: 'ok' }}; {APPROVE}"
     )
     assert len(out["sent"]) == 2 and not out["ready"]  # a clear refusal may be tried again
+
+
+def test_f06_a_removed_agent_stays_blocked_after_a_reload():
+    seen = "agents = [{ name: 'x', address: GOOD, validUntil: Date.now() + 1e9 }]; await refresh(); agents = [];"
+    forget = "used = {}; type(EVIL); await refresh();"  # what a reload leaves: only the stored list
+    for first in (APPROVE, seen):
+        out = browse(f"{first} {forget} const before = sent.length; {APPROVE} sent.splice(0, before);")
+        assert out["sent"] == [] and not out["ready"] and "Already sent" in out["state"]
+    out = browse(f"stored = 'broken'; {APPROVE} {APPROVE}")
+    assert len(out["sent"]) == 1  # an unreadable list falls back to the page's own memory
+    out = browse(f'{APPROVE} el("network").value = "testnet"; el("network").fire("change"); await settle(); {APPROVE}')
+    assert len(out["sent"]) == 2  # testnet has its own agents
 
 
 @pytest.mark.parametrize("answer", ["null", "{}", "[{}]"])

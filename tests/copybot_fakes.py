@@ -229,6 +229,7 @@ class Bot:
         if self.live:
             signer = Signer(Secret(AGENT_KEY), True)
             self.executor = LiveExecutor(config, self.state, self.gate, self.info, signer, world.post)
+            self.executor.valid_until_ms = world.now + 90 * 86_400_000
             self.journal = Journal(self.state, self.info, ACCOUNT)
         else:
             self.executor = DryRunExecutor(config, self.state, self.gate)

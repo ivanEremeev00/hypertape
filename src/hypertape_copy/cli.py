@@ -49,7 +49,8 @@ RISK_NOTE = "You can lose money. Past performance proves nothing. This is not fi
 MAX_FAILURES = 10
 ISOLATION = (
     "Use an account that only this bot trades. Hyperliquid merges all trades of an account into one position per coin, "
-    "so the bot cannot always tell a trade made by hand from its own. In a shared account it may close the wrong one."
+    "so the bot cannot always tell a trade made by hand from its own, above all at the same or nearly the same price. "
+    "In a shared account it may close the wrong one."
 )
 
 
@@ -94,9 +95,13 @@ def load(args) -> Config:
     return config
 
 
-def require_live(config: Config) -> None:
+def require_live_account(config: Config) -> None:
     if not config.account_address:
         raise LiveRefused("Set account_address in the config to the public address of your trading account")
+
+
+def require_live(config: Config) -> None:
+    require_live_account(config)
     warning = permissions_warning(config.path)
     if warning:
         raise ConfigError(f"Live trading needs a private config. {warning}")
@@ -120,11 +125,26 @@ def build(config: Config, db: State, live: bool, exits_only: bool = False) -> En
             require_builder(config, approval)
         log.critical("ALERT: the builder fee approval is missing or unreadable. Starting for exits only")
     executor = LiveExecutor(config, db, gate, info, Signer(key, config.network == "mainnet"))
+    executor.valid_until_ms = approval.valid_until_ms
     executor.builder_ok = bool(approval.builder_ok)
     return Engine(
         config, db, gate, executor, info, Journal(db, info, config.account_address), feed,
         approvals=lambda: check_approvals(config, info, now_ms(), live=True),
     )  # fmt: skip
+
+
+def require_history(config: Config, db: State | None = None) -> None:
+    """Without its own records the bot cannot say which orders and positions are its own, or that none are left."""
+    if db is None and not state_path(config, True).exists():
+        problem = "There is no live trading history for this account on this computer"
+    elif db is not None and (db.get("lost") or db.get("lost_open")):
+        problem = "Part of the live trading history for this account is missing"
+    else:
+        return
+    raise StateError(
+        f"{problem}, so nothing can be confirmed. If the bot ever traded live here, check your account by hand for open "
+        "orders and positions. The bot leaves alone what it cannot prove to be its own"
+    )
 
 
 def cmd_init(args) -> int:
@@ -344,9 +364,8 @@ def cmd_kill(args) -> int:
         _warn_live_leftovers(config)
         say("Dry-run mode: there are no exchange orders to cancel.")
         return 0
-    if not config.account_address or not state_path(config, True).exists():
-        say("No live orders were ever placed for this account.")
-        return 0
+    require_live_account(config)
+    require_history(config)
     try:
         # A running bot cancels its own orders and exits. Two processes never sign at once.
         with file_lock(account_name(config, True), wait_s=args.wait):
@@ -356,6 +375,7 @@ def cmd_kill(args) -> int:
             except Halted as reason:
                 if not reason.clean:
                     raise StateError(f"The kill switch is on, but it {reason}. Check your account") from None
+                require_history(config, db)
             finally:
                 db.close()
     except AlreadyRunning:
@@ -421,6 +441,7 @@ def cmd_flatten(args) -> int:
     live = config.mode == "live"
     if live:
         require_live(config)
+        require_history(config)
     say(f"Flatten on {config.network}, {'LIVE account ' + str(config.account_address) if live else 'dry-run'}")
     if not state_path(config, live).exists():
         say("No bot-owned positions.")
@@ -439,6 +460,8 @@ def cmd_flatten(args) -> int:
                 if left or db.pending():
                     names = ", ".join(sorted(set(left) | set(db.pending())))
                     raise StateError(f"Not everything is closed: {names}. Check your account and run flatten again")
+                if live:
+                    require_history(config, db)
             finally:
                 db.close()
     except AlreadyRunning:

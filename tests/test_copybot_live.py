@@ -509,7 +509,8 @@ def test_h06_another_config_shares_the_same_history_and_lock(online, tmp_path, c
         for target in (path, second):
             assert cli.main(["run", "--live", "--once", "--config", str(target)]) == 1
             assert "Another hypertape-copy process" in capsys.readouterr().err
-        assert cli.main(["flatten", "--confirm", "--config", str(path)]) == 0  # no state yet
+        assert cli.main(["flatten", "--confirm", "--config", str(path)]) == 1
+        assert "nothing can be confirmed" in capsys.readouterr().err  # no history yet
     assert cli.main(["run", "--live", "--once", "--config", str(path)]) == 0
     second.write_text(second.read_text() + '\n[extra]\nstate_dir = "x"')
     with pytest.raises(ConfigError):

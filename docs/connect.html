@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ZyxDEYgILr9dh/1OAdIzovUo/uHA4/m3mlrSeTuSj+s='; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://api.hyperliquid.xyz https://api.hyperliquid-testnet.xyz; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-q5ajewPPZ4kwH58iTvla9XuBY8X11Dve/CmAO/0szc0='; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://api.hyperliquid.xyz https://api.hyperliquid-testnet.xyz; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#0b0f17">
   <meta name="robots" content="noindex">
@@ -128,7 +128,7 @@
         <p>You are approving this agent on <strong class="good" id="verify-network"></strong>:</p>
         <code id="verify-agent"></code>
       </div>
-      <label class="check"><input type="checkbox" id="confirm"><span>Every character of this address matches the one in my own terminal. <span class="warn">If someone sent you this link, stop: approving their agent lets them trade your account.</span></span></label>
+      <label class="check"><input type="checkbox" id="confirm"><span>I just created this agent, it was never approved before, and every character of this address matches the one in my own terminal. <span class="warn">If someone sent you this link, stop: approving their agent lets them trade your account.</span></span></label>
       <div class="row">
         <button class="primary" id="approve-agent" disabled>Sign agent approval</button>
         <label>Valid for <select id="days"><option value="30">30 days</option><option value="90" selected>90 days</option><option value="179">179 days</option></select></label>
@@ -235,12 +235,25 @@ const $ = (id) => document.getElementById(id);
 const providers = new Map();
 let provider = null, account = null, confirmed = null, busy = false, lastNonce = 0;
 let known = null; // the agents that Hyperliquid lists, and for which account and network
-const submitted = new Set(); // agents whose approval left this page, whatever the answer was
 
 function say(text, tone = "") { $("message").textContent = text; $("message").className = tone; }
 function agent() { return $("agent").value.trim(); }
 function listed() { return known && known.who === account && known.network === $("network").value ? known.agents : null; }
-const approvalKey = (network, who, address) => `${network} ${who} ${address.toLowerCase()}`;
+
+// Agents that this browser submitted or saw approved, on any account. Hyperliquid forgets removed agents, so this remembers them.
+const MEMORY = "hypertape-copy used agents";
+let used = {};
+function usedAgents() {
+  try { used = { ...used, ...JSON.parse(localStorage.getItem(MEMORY) || "{}") }; } catch { /* blocked storage: this page's own memory remains */ }
+  return used;
+}
+function remember(network, addresses, yes = true) {
+  usedAgents();
+  for (const address of addresses) {
+    if (yes) used[`${network} ${address.toLowerCase()}`] = 1; else delete used[`${network} ${address.toLowerCase()}`];
+  }
+  try { localStorage.setItem(MEMORY, JSON.stringify(used)); } catch { /* see above */ }
+}
 
 // Approving an agent again would change its expiry. The bot then retires it for good, open positions or not.
 function agentStatus() {
@@ -250,7 +263,7 @@ function agentStatus() {
   const found = listed().find((item) => item.address.toLowerCase() === agent().toLowerCase());
   if (found && found.validUntil > Date.now()) return { done: true, text: `Approved until ${new Date(found.validUntil).toISOString().slice(0, 10)}` };
   if (found) return { text: "Expired. Create a new agent" };
-  if (submitted.has(approvalKey($("network").value, account, agent()))) return { text: "Already sent" };
+  if (usedAgents()[`${$("network").value} ${agent().toLowerCase()}`]) return { text: "Already sent or approved before" };
   return { open: true, text: "Not approved yet" };
 }
 
@@ -287,6 +300,7 @@ function mark(id, done, text) { $(id).textContent = text; $(id).className = done
 async function readAgents(network, who) {
   const agents = await post(network, "/info", { type: "extraAgents", user: who });
   if (!Array.isArray(agents) || !agents.every((item) => item && isAddress(item.address) && Number.isFinite(item.validUntil))) throw new Error("Hyperliquid sent an unexpected answer. Try again in a minute.");
+  remember(network, agents.map((item) => item.address));
   return agents;
 }
 
@@ -348,7 +362,6 @@ async function submit(build, success, needsAgent = false) {
     return;
   }
   busy = true; render();
-  const key = needsAgent ? approvalKey(job.network, job.signer, job.agent) : null;
   try {
     if (needsAgent) {
       known = { who: job.signer, network: job.network, agents: await readAgents(job.network, job.signer) };
@@ -366,9 +379,9 @@ async function submit(build, success, needsAgent = false) {
     });
     unchanged(job);
     say("Sending to Hyperliquid…");
-    if (key) submitted.add(key);
+    if (needsAgent) remember(job.network, [job.agent]);
     const answer = await post(job.network, "/exchange", { action, nonce, signature: splitSignature(signature), vaultAddress: null });
-    if (answer.status === "err") submitted.delete(key); // a clear refusal, so trying again is safe
+    if (needsAgent && answer.status === "err") remember(job.network, [job.agent], false); // a clear refusal, so trying again is safe
     if (answer.status !== "ok") throw new Error(explain(String(answer.response)));
     say(success, "good");
   } catch (error) {

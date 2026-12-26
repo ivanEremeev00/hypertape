@@ -28,7 +28,7 @@ log = logging.getLogger("hypertape_copy")
 
 STALE_MS = 60_000
 READ_MS = 3_000  # an order is planned on account data no older than this
-SEND_MS = 6_000  # and sent on data no older than this, counted from the start of the read
+SEND_MS = 6_000  # and sent on data no older than this, by our clock and by the exchange's
 SYNC_MS = 300_000  # read the fill history at least this often, even if nothing seems to have changed
 GAP_MS = 300_000  # after this long without a good read, a leader is treated as after a restart
 MIN_LEADER_EQUITY = Decimal(1000)
@@ -152,7 +152,7 @@ class Engine:
             self._say("hold", f"HOLD: {error}. No orders this pass")
             return
         self._unsay("hold")
-        if self.executor.refused:
+        if self.executor.signing_problem():
             return  # nothing can be signed. Leader changes stay unread, so a new agent can catch up on exits
         self._follow_leaders()
         for coin in self.state.owned():
@@ -235,7 +235,8 @@ class Engine:
     def _refresh_approvals(self) -> None:
         if not self.approvals or time.monotonic() < self._approve_at:
             return
-        self._approve_at = time.monotonic() + RETRY_S
+        now = time.monotonic()
+        self._approve_at = now + RETRY_S
         try:
             approval = self.approvals()
         except LiveRefused as error:
@@ -246,13 +247,15 @@ class Engine:
         except ApiError as error:
             self._say("approval", f"Cannot read the approvals ({error}). The last known state stays in force")
             return
+        self.executor.valid_until_ms = approval.valid_until_ms
         self.executor.builder_ok = bool(approval.builder_ok)
         self._entry_block = None if approval.builder_ok else "the builder fee approval is missing or unreadable"
         if approval.builder_ok:
-            self._approve_at = time.monotonic() + APPROVAL_S
+            self._approve_at = now + APPROVAL_S
             self._unsay("approval")
         else:
             self._say("approval", f"ALERT: {self._entry_block}. New entries stop. Exits continue", logging.CRITICAL)
+        self._approve_at = min(self._approve_at, now + (approval.valid_until_ms - self.state.clock_ms()) / 1000)
         warning = expiry_warning(approval.valid_until_ms, self.state.clock_ms())
         if warning:  # keyed by agent and threshold, so 14, 7 and 1 days each warn once per run
             self._say(f"expiry:{approval.agent}:{warning[0]}", f"ALERT: {warning[1]}")
@@ -271,7 +274,7 @@ class Engine:
             mids = self.info.mids()
             own = self.executor.account(mids, verify)
             now = state.clock_ms()
-            if abs(now - own.time_ms) > STALE_MS:
+            if abs(now - own.time_ms) > SEND_MS:
                 raise ApiError("Account data is stale, or this computer's clock is wrong")
             if not state.accept_time("own", own.time_ms):
                 raise ApiError("Account data is older than what was already used")
@@ -282,7 +285,7 @@ class Engine:
         self._view = View(
             own.equity_low, own.notional, mids, {c: p.szi for c, p in own.positions.items()},
             # Funding is due on the hour, so what was read before it does not describe the account after it.
-            min(started + SEND_MS, own.time_ms + STALE_MS, (now // HOUR_MS + 1) * HOUR_MS - 1),
+            min(min(started, own.time_ms) + SEND_MS, (now // HOUR_MS + 1) * HOUR_MS - 1),
             self.journal.complete, frozenset(self.journal.frozen),
         )  # fmt: skip
         self.gate.update_breaches(self._view)
@@ -340,6 +343,9 @@ class Engine:
             reads.append((leader, account, allow, now))
         changed = self._changes(reads, rows)
         with self.state.transaction():
+            for row in changed:
+                if grew(rows.get((row.leader, row.coin), LeaderRow(row.leader, row.coin)), row):
+                    self._remember_equity(row.coin)
             for row in changed:
                 self.state.save_leader_row(row)
             for coin in {row.coin for row in changed}:
@@ -411,6 +417,22 @@ class Engine:
                 if new != old:
                     out.append((old, new))
         return out
+
+    def _remember_equity(self, coin: str) -> None:
+        """Note the equity behind the open part of a target. If parts differ, the largest counts for all."""
+        owned, target = self.state.owned_size(coin), self.state.target(coin)
+        open_part = target * owned < 0 or abs(target) > abs(owned)
+        earlier = Decimal(self.state.get(f"sized:{coin}", "0")) if open_part else ZERO
+        self.state.put(f"sized:{coin}", max(self._own.equity_low, earlier))
+
+    def _fit_equity(self, coin: str) -> None:
+        """Shrink what is still to be bought if equity fell since it was sized. What is filled stays."""
+        owned, target = self.state.owned_size(coin), self.state.target(coin)
+        sized, equity = Decimal(self.state.get(f"sized:{coin}", "0")), max(self._own.equity_low, ZERO)
+        if equity < sized and target * owned >= 0 and abs(target) > abs(owned):
+            with self.state.transaction():
+                self.state.shrink_target(coin, owned + (target - owned) * equity / sized)
+                self.state.put(f"sized:{coin}", equity)
 
     def _cap(self, coin: str, before: Decimal) -> None:
         """Fit the combined target of all leaders into the coin cap.
@@ -525,6 +547,7 @@ class Engine:
         for _ in range(2):  # every slow request comes before the read and the plan that the order is based on
             if not self._ready(coin, entry=True):
                 return
+            self._fit_equity(coin)
             plan = self._plan_entry(coin)
             if not plan:
                 return
@@ -624,7 +647,7 @@ def flatten(engine: Engine, attempts: int = 60) -> dict[str, Decimal]:
             continue
         if not state.owned() and not state.pending():
             return {}
-        if refused and refused == set(state.owned()):
+        if engine.executor.signing_problem() or refused and refused == set(state.owned()):
             break
         for coin in state.owned():
             if coin in refused or not engine._market(coin):
