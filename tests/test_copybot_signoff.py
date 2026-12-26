@@ -166,6 +166,61 @@ def test_subcent_funding_near_cap(tmp_path):
     assert not b.owned("ETH")
 
 
+# Second round of the sign-off
+
+
+@pytest.mark.parametrize("old_signal", [False, True], ids=["simultaneous", "unfilled"])
+@pytest.mark.parametrize("direction", [1, -1], ids=["long_first", "short_first"])
+def test_open_growth_uses_its_own_equity(tmp_path, old_signal, direction):
+    w = World()
+    b = Bot(w, tmp_path, live=True, leaders=(LEADER, LEADER2))
+    b.tick()
+    w.set(LEADER, "BTC", D(".32") * direction)
+    if old_signal:
+        w.broken.add("frontendOpenOrders")
+        b.tick()
+        assert b.state.target("BTC") == D(".00160") * direction
+        assert not b.owned() and not w.fills
+        w.broken.clear()
+    w.equity[ACCOUNT] = D(250)
+    w.set(LEADER2, "BTC", D("-.56") * direction)
+    b.tick(2)
+    # $250 equity / 2 leaders with $100k each. First contributes $20, second opposes with $35.
+    expected = D("-.00030") * direction
+    print(
+        "expected, actual, leader targets USD",
+        expected * w.mids["BTC"],
+        b.owned() * w.mids["BTC"],
+        [r.target * w.mids["BTC"] for r in b.state.contributors("BTC")],
+    )
+    assert b.owned() == expected
+
+
+@pytest.mark.parametrize("balance", [1000, 750])
+def test_multitick_buy_with_opposing_signal(tmp_path, balance):
+    w = World()
+    b = Bot(w, tmp_path, live=True, leaders=(LEADER, LEADER2))
+    b.tick()
+    w.set(LEADER, "BTC", ".96")
+    b.tick()
+    first = b.owned()
+    assert first == D(".00199")
+    assert b.state.target("BTC") == D(".0048")
+    w.equity[ACCOUNT] = D(balance)
+    # Opposing contribution stays at $225. Only the unfilled part of A's $240 can shrink.
+    w.set(LEADER2, "BTC", D(-900) / balance)
+    b.tick(3)
+    target = first + (D(".0048") - first) * balance / 1000 - D(".0045")
+    expected = b.engine.assets["BTC"].round_size(abs(target)).copy_sign(target)
+    print(
+        "expected, actual, leader targets USD",
+        expected * w.mids["BTC"],
+        b.owned() * w.mids["BTC"],
+        [r.target * w.mids["BTC"] for r in b.state.contributors("BTC")],
+    )
+    assert b.owned() == expected
+
+
 # The same root causes from other directions
 
 
@@ -218,6 +273,7 @@ def test_less_than_one_lot_is_not_open_growth(tmp_path):
     w.set(LEADER, "BTC", ".3219")  # .0016095, and one lot is .00001
     b.tick()
     assert b.owned() == D(".0016")
+    assert [row.sized for row in b.state.contributors("BTC")] == [0]  # nothing is open, so nothing can be resized
     w.equity[ACCOUNT] = D(500)
     w.set(LEADER2, "BTC", ".32")
     b.tick()
@@ -232,7 +288,7 @@ def test_leader_parts_always_add_up_to_the_position(tmp_path, seed):
         db.share_fills("BTC")
         who = pick.choice("abc")
         row = db.leader_rows().get((who, "BTC"), state.LeaderRow(who, "BTC"))
-        db.save_leader_row(replace(row, szi=D(1), target=D(pick.randint(-9, 9)), changed_ms=1))
+        db.save_leader_row(replace(row, szi=D(1), target=D(pick.randint(-9, 9)), changed_ms=1, sized=D(2)))
         before = db.target("BTC")
         action = pick.choice(["fill", "part", "shrink", "scale", "hand"])
         owned = db.owned_size("BTC")
@@ -241,8 +297,8 @@ def test_leader_parts_always_add_up_to_the_position(tmp_path, seed):
             db.shrink_target("BTC", size)
             assert abs(db.target("BTC") - size) < D("1e-20")
         elif action == "scale":
-            old = {r.leader: (r.filled, t, g) for r, t, g in db.share_fills("BTC")}
-            db.scale_growth("BTC", D(".5"))
+            old = {r.leader: (r.filled, t, g if r.sized > 1 else D(0)) for r, t, g in db.share_fills("BTC")}
+            db.fit_growth("BTC", D(1))
             for r in db.leader_rows().values():
                 filled, target, growth = old[r.leader]
                 assert abs(r.filled - filled) < D("1e-20") and abs(r.target - (target - growth / 2)) < D("1e-20")
@@ -342,3 +398,65 @@ def test_the_worst_case_counts_only_when_the_charged_size_fits_nothing(tmp_path)
     w.pay_funding("BTC", "-0.30", ".00597", w.now)
     b.tick()
     assert b.owned() == D(".00199") and abs(b.state.totals()[2] + D("0.10")) < D("1e-20")
+
+
+@pytest.mark.parametrize("rise", [1000, 2000])
+def test_each_leader_keeps_its_own_equity(tmp_path, rise):
+    w = World()
+    b = Bot(w, tmp_path, live=True, leaders=(LEADER, LEADER2))
+    b.tick()
+    w.equity[ACCOUNT] = D(500)
+    w.broken.add("frontendOpenOrders")
+    w.set(LEADER, "BTC", ".64")  # $80 of $500
+    b.tick()
+    w.equity[ACCOUNT] = D(rise)
+    w.set(LEADER2, "BTC", D(-640) / rise)  # -$160 at the higher equity
+    b.tick()
+    assert [r.target for r in b.state.contributors("BTC")] == [D(".0016"), D("-.0032")]
+    w.equity[ACCOUNT] = D(800)  # only the second was sized from more than this
+    b.tick()
+    assert [r.target for r in b.state.contributors("BTC")] == [D(".0016"), D("-2.56") / rise]
+
+
+def test_an_unconfirmed_equity_never_resizes(tmp_path):
+    w, b = two_leaders(tmp_path)
+    w.broken.add("frontendOpenOrders")
+    w.set(LEADER2, "BTC", ".32")
+    b.tick()
+    w.equity[ACCOUNT] = D(500)
+    b.engine._refresh()
+    assert b.state.target("BTC") == D(".0032")
+    b.engine._refresh(verify=True)
+    assert b.state.target("BTC") == D(".0024")
+
+
+def test_resizing_an_opposing_leader_keeps_the_target_inside_the_coin_cap(tmp_path):
+    w = World()
+    b = Bot(w, tmp_path, live=True, leaders=(LEADER, LEADER2))
+    b.tick()
+    w.equity[ACCOUNT] = D(500)
+    w.broken.add("frontendOpenOrders")
+    w.set(LEADER, "BTC", "-4.8")  # $600 short, before the cap
+    b.tick()
+    w.equity[ACCOUNT] = D(2000)
+    w.set(LEADER2, "BTC", "1.6")  # $800 long
+    b.tick()
+    assert b.state.target("BTC") == D(".004")
+    w.equity[ACCOUNT] = D(500)  # $200 long
+    b.tick()
+    assert -300 <= b.state.target("BTC") * w.mids["BTC"] < -250
+
+
+def test_a_partial_exit_does_not_hide_open_growth_from_resizing(tmp_path):
+    w = World()
+    b = Bot(w, tmp_path, live=True)
+    b.tick()
+    w.broken.add("frontendOpenOrders")
+    w.set(LEADER, "BTC", ".32")
+    b.tick()
+    w.set(LEADER, "BTC", ".16")
+    b.tick()
+    assert b.state.target("BTC") == D(".0016")
+    w.equity[ACCOUNT] = D(500)
+    b.tick()
+    assert b.state.target("BTC") == D(".0008")

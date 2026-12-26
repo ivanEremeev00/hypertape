@@ -147,7 +147,9 @@ class Engine:
             recheck, self.recheck = self.recheck, False
             if recheck:
                 self.recheck = self._bot_orders_open()
-            self._refresh(full=recheck)
+            # Open growth needs a confirmed equity, before it is netted with new signals.
+            growing = any(row.sized and row.target for row in self.state.leader_rows().values())
+            self._refresh(full=recheck, verify=growing)
         except ApiError as error:
             self._say("hold", f"HOLD: {error}. No orders this pass")
             return
@@ -289,6 +291,8 @@ class Engine:
             self.journal.complete, frozenset(self.journal.frozen),
         )  # fmt: skip
         self.gate.update_breaches(self._view)
+        if verify:
+            self._fit_equity()
 
     def _ready(self, coin: str, entry: bool) -> bool:
         """Read everything again right before an order in a coin, unless that was just done.
@@ -343,19 +347,15 @@ class Engine:
         changed = self._changes(reads)
         with self.state.transaction():
             before = {coin: self.state.net(coin) for coin in {row.coin for row in changed}}
-            filled: dict[tuple[str, str], Decimal] = {}
-            growing = set()
             for coin in before:
-                shared = self.state.share_fills(coin)
-                filled |= {(row.leader, coin): row.filled for row, _, _ in shared}
-                growth, asset = sum((abs(part) for _, _, part in shared), ZERO), self.assets.get(coin)
-                if growth and (asset is None or asset.round_size(growth)):  # less than one lot cannot be filled
-                    growing.add(coin)
+                self.state.share_fills(coin)
+            current = self.state.leader_rows()
             for row in changed:
-                if grew(rows.get((row.leader, row.coin), LeaderRow(row.leader, row.coin)), row):
-                    self._remember_equity(row.coin, row.coin in growing)
-            for row in changed:
-                self.state.save_leader_row(replace(row, filled=filled.get((row.leader, row.coin), ZERO)))
+                old = current.get((row.leader, row.coin), LeaderRow(row.leader, row.coin))
+                sized = old.sized if row.target * old.target > 0 else ZERO
+                if abs(row.target) > abs(old.target) or row.target * old.target < 0:
+                    sized = self._own.equity_low  # never less than before: a fall has already resized older growth
+                self.state.save_leader_row(replace(row, filled=old.filled, sized=sized))
             for coin, net in before.items():
                 self._cap(coin, net)
         for leader in {row.leader for row in rows.values() if row.target} - set(leaders):
@@ -424,19 +424,14 @@ class Engine:
                     out.append((old, new))
         return out
 
-    def _remember_equity(self, coin: str, growing: bool) -> None:
-        """Note the equity behind the open growth of a coin. If parts differ, the largest counts for all."""
-        earlier = Decimal(self.state.get(f"sized:{coin}", "0")) if growing else ZERO
-        self.state.put(f"sized:{coin}", max(self._own.equity_low, earlier))
-
-    def _fit_equity(self, coin: str) -> None:
+    def _fit_equity(self) -> None:
         """Shrink each leader's open growth if equity fell since it was sized. What is filled stays."""
-        owned, target = self.state.owned_size(coin), self.state.target(coin)
-        sized, equity = Decimal(self.state.get(f"sized:{coin}", "0")), max(self._own.equity_low, ZERO)
-        if equity < sized and target * owned >= 0 and abs(target) > abs(owned):
+        equity = max(self._own.equity_low, ZERO)
+        for coin in {row.coin for row in self.state.leader_rows().values() if row.sized > equity}:
             with self.state.transaction():
-                self.state.scale_growth(coin, equity / sized)
-                self.state.put(f"sized:{coin}", equity)
+                before = self.state.net(coin)
+                self.state.fit_growth(coin, equity)
+                self._cap(coin, before)
 
     def _cap(self, coin: str, before: Decimal) -> None:
         """Fit the combined target of all leaders into the coin cap.
@@ -551,7 +546,6 @@ class Engine:
         for _ in range(2):  # every slow request comes before the read and the plan that the order is based on
             if not self._ready(coin, entry=True):
                 return
-            self._fit_equity(coin)
             plan = self._plan_entry(coin)
             if not plan:
                 return

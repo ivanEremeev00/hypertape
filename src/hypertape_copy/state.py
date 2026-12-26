@@ -23,8 +23,7 @@ ZERO = Decimal(0)
 DAY_MS = 86_400_000
 HOUR_MS = 3_600_000
 FUNDING_WINDOW_MS = 1_000  # funding is charged within this time after the full hour
-VERSION = 4
-MATCHED = Decimal("1e-12")  # far below any lot size, so only the rounding of divisions is ignored
+VERSION = 5
 # Client order IDs start with "HTPC". The bot can recognize its own orders even without its database.
 CLOID_PREFIX = "0x48545043"
 # Fixed per OS user. It is not configurable, so another config cannot start with a clean loss history.
@@ -37,7 +36,8 @@ CREATE TABLE account_positions (coin TEXT PRIMARY KEY, szi TEXT NOT NULL, entry_
 CREATE TABLE coin_factors (coin TEXT PRIMARY KEY, factor TEXT NOT NULL);
 CREATE TABLE leader_positions (
   leader TEXT NOT NULL, coin TEXT NOT NULL, szi TEXT NOT NULL, baseline TEXT NOT NULL,
-  target TEXT NOT NULL, changed_ms INTEGER NOT NULL, filled TEXT NOT NULL, PRIMARY KEY (leader, coin));
+  target TEXT NOT NULL, changed_ms INTEGER NOT NULL, filled TEXT NOT NULL, sized TEXT NOT NULL,
+  PRIMARY KEY (leader, coin));
 CREATE TABLE fills (
   key TEXT PRIMARY KEY, seq INTEGER NOT NULL, coin TEXT NOT NULL, time_ms INTEGER NOT NULL, px TEXT NOT NULL,
   change TEXT NOT NULL, bot_change TEXT NOT NULL, bot_fee TEXT NOT NULL, owned_after TEXT NOT NULL,
@@ -113,6 +113,7 @@ class LeaderRow:
     target: Decimal = ZERO
     changed_ms: int = 0  # last change that we copied. Zero for a position that is only a baseline
     filled: Decimal = ZERO  # its part of the bot's real position, see State.share_fills
+    sized: Decimal = ZERO  # our equity when its open growth was sized. Zero when nothing is open
 
 
 @dataclass(frozen=True)
@@ -422,6 +423,7 @@ class State:
                 *(Decimal(r[k]) for k in ("szi", "baseline", "target")),
                 r["changed_ms"],
                 Decimal(r["filled"]),
+                Decimal(r["sized"]),
             )
             for r in self.db.execute("SELECT * FROM leader_positions ORDER BY leader, coin")
         }
@@ -435,8 +437,11 @@ class State:
             self.db.execute("DELETE FROM leader_positions WHERE leader = ? AND coin = ?", (row.leader, row.coin))
             return
         self.db.execute(
-            "INSERT OR REPLACE INTO leader_positions VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (row.leader, row.coin, *map(str, (row.szi, row.baseline, row.target)), row.changed_ms, str(row.filled)),
+            "INSERT OR REPLACE INTO leader_positions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                *(row.leader, row.coin, *map(str, (row.szi, row.baseline, row.target)), row.changed_ms),
+                *map(str, (row.filled, row.sized)),
+            ),
         )
 
     def net(self, coin: str) -> Decimal:
@@ -468,9 +473,8 @@ class State:
         elif abs(moved) >= abs(gap):
             moved = gap = Decimal(1)
         parts = [row.filled + (target - row.filled) * moved / gap for row, target in rows]
-        total = sum(parts, ZERO)
-        if abs(total - owned) > MATCHED:  # a hand trade, or less than one lot
-            parts = [part * max(owned / total, ZERO) if total else ZERO for part in parts]
+        rest, weight = owned - sum(parts, ZERO), sum(map(abs, parts), ZERO)  # a hand trade, or less than one lot
+        parts = [part + rest * abs(part) / weight if weight else part for part in parts]
         out = []
         with self.transaction():
             for (row, target), part in zip(rows, parts):
@@ -480,11 +484,13 @@ class State:
                 out.append((row, target, target - kept))
         return out
 
-    def scale_growth(self, coin: str, ratio: Decimal) -> None:
-        """Size the open growth of every leader again. What is filled stays, and so do reductions."""
+    def fit_growth(self, coin: str, equity: Decimal) -> None:
+        """Shrink open growth that was sized from more equity. What is filled stays, and so do reductions."""
         with self.transaction():
             for row, target, growth in self.share_fills(coin):
-                self.save_leader_row(replace(row, target=(target - growth * (1 - ratio)) / self.factor(coin)))
+                if row.sized > equity:
+                    target -= growth * (1 - equity / row.sized)
+                    self.save_leader_row(replace(row, target=target / self.factor(coin), sized=equity))
 
     def shrink_target(self, coin: str, size: Decimal) -> None:
         """Lower the target to a size. Open growth goes first, then filled parts. Never raises or flips it."""
@@ -512,7 +518,7 @@ class State:
             factor = self.factor(coin)
             for row in self.contributors(coin):
                 self.save_leader_row(
-                    replace(row, filled=row.target * factor, changed_ms=row.changed_ms if row.target else 0)
+                    replace(row, filled=row.target * factor, sized=ZERO, changed_ms=row.changed_ms if row.target else 0)
                 )
 
     def forget_targets(self) -> None:

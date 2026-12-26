@@ -255,7 +255,7 @@ def test_f01_only_the_unfilled_part_follows_a_loss_of_equity(pair):
     assert filled < b.owned() <= filled + (D(".005") - filled) / 2
 
 
-def test_f01_growth_on_an_older_open_entry_keeps_the_larger_equity(pair):
+def test_f01_an_older_open_entry_is_resized_before_new_growth_is_added(pair):
     w, b = pair
     w.on_post = lambda body: w.broken.add("frontendOpenOrders")  # nothing can be bought yet
     w.set(LEADER, "BTC", ".16")
@@ -266,7 +266,7 @@ def test_f01_growth_on_an_older_open_entry_keeps_the_larger_equity(pair):
     w.on_post = None
     w.broken.clear()
     b.tick(2)
-    assert b.owned() == 0 and b.state.target("BTC") <= D(".00032")
+    assert b.owned() == b.state.target("BTC") == D(".00032")  # 16% of $100, each half cut once
 
 
 @pytest.mark.parametrize("offset, allowed", [(-7000, False), (-5000, True), (5000, True), (7000, False)])
