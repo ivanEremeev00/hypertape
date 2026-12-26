@@ -113,6 +113,30 @@
     h3 { font-size: 23px; margin-bottom: 12px; letter-spacing: -.033em }
     .command { display: inline-block; margin-top: 18px; color: var(--green); text-transform: none; font-size: 14px }
     #pricing { padding-block: clamp(60px, 7vw, 100px) }
+    #scanner { padding-block: clamp(56px, 6.5vw, 88px); border-bottom: 1px solid var(--line) }
+    #scanner h2 { font-size: clamp(32px, 3.4vw, 44px); margin-block: 14px 10px }
+    .scan-form { display: flex; gap: 12px; margin: 24px 0 14px; flex-wrap: wrap }
+    .scan-form input {
+      flex: 1 1 320px; min-height: 48px; padding: 0 16px; border-radius: 9px;
+      border: 1px solid #394658; background: var(--panel); color: var(--white);
+      font: 15px/1.4 "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+    .scan-form input:focus { outline: 2px solid var(--green); border-color: var(--green) }
+    .scan-form button { cursor: pointer; font-family: inherit; font-size: 15px }
+    .scan-presets { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 20px; font-size: 13px; color: var(--muted) }
+    .chip {
+      padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line);
+      background: var(--panel); color: var(--white); font-size: 12px; cursor: pointer;
+      font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+    .chip:hover { border-color: var(--green); color: var(--green) }
+    .scan-out {
+      padding: 22px; border: 1px solid var(--line); border-radius: 15px;
+      background: var(--panel); font-variant-numeric: tabular-nums;
+    }
+    .scan-summary { display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 14px; font-size: 14px }
+    .scan-summary strong { color: var(--white) }
+    .scan-cta { margin-top: 16px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--line); font-size: 14px }
     #pricing h2 { font-size: clamp(36px, 3.8vw, 50px); margin-block: 15px }
     .plans { gap: 18px; margin: 36px 0 22px }
     .plans article {
@@ -198,6 +222,7 @@
         </svg>HyperTape
       </a>
       <a href="#features">Features</a>
+      <a href="#scanner">Live scanner</a>
       <a href="#pricing">Pricing</a>
       <a href="https://t.me/HyperTapeHL">Public channel ↗</a>
       <a class="button" href="https://t.me/HyperTapeHLBot">Open bot ↗</a>
@@ -288,6 +313,25 @@
       </article>
     </section>
 
+    <section id="scanner" class="wrap" aria-labelledby="scanner-title">
+      <p class="eyebrow">Live Hyperliquid API · Read-only</p>
+      <h2 id="scanner-title">Inspect any wallet or top markets</h2>
+      <p>Query Hyperliquid’s public read-only API directly from your browser — no wallet connection, no sign-in.</p>
+      <form class="scan-form" id="scan-form">
+        <input id="wallet-input" type="text" placeholder="Enter 0x Hyperliquid wallet address…" spellcheck="false" autocomplete="off" aria-label="Hyperliquid wallet address">
+        <button class="button primary" type="submit">Inspect wallet</button>
+        <button class="button" type="button" id="load-markets">Top OI &amp; Funding</button>
+      </form>
+      <div class="scan-presets">
+        <span>Quick check:</span>
+        <button class="chip" type="button" data-addr="0x010461c14e146ac35fe42271bdc1134ee31c703a">HLP Vault</button>
+        <button class="chip" type="button" data-addr="0x6fadc31ce2fd163b1aeecbd43ef1293e5150430d">Sample Whale</button>
+      </div>
+      <div class="scan-out" id="scan-out" aria-live="polite">
+        <p>Click <strong>Top OI &amp; Funding</strong> or paste any <code>0x…</code> Hyperliquid address to inspect live open positions, leverage, unrealized PnL, and liquidation distance.</p>
+      </div>
+    </section>
+
     <section id="pricing" class="wrap" aria-labelledby="plans">
       <p class="eyebrow">Pricing</p>
       <h2 id="plans">Choose your access</h2>
@@ -325,5 +369,132 @@
     </div>
     <p class="wrap">HyperTape tracks a subset of public Hyperliquid wallets. Data can be delayed. Liquidation estimates can change as positions and margin change.</p>
   </footer>
+  <script>
+    (function () {
+      const API = "https://api.hyperliquid.xyz/info";
+      const out = document.getElementById("scan-out");
+      const input = document.getElementById("wallet-input");
+      const form = document.getElementById("scan-form");
+      const mkBtn = document.getElementById("load-markets");
+
+      function fmtUsd(v) {
+        const sign = v < 0 ? "-" : "";
+        const a = Math.abs(v);
+        if (a >= 1e9) return sign + "$" + (a / 1e9).toFixed(2) + "B";
+        if (a >= 1e6) return sign + "$" + (a / 1e6).toFixed(2) + "M";
+        if (a >= 1e3) return sign + "$" + (a / 1e3).toFixed(1) + "K";
+        return sign + "$" + a.toFixed(2);
+      }
+
+      async function postInfo(body) {
+        const res = await fetch(API, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      }
+
+      async function inspectWallet(addr) {
+        const clean = addr.trim();
+        if (!/^0x[a-fA-F0-9]{40}$/.test(clean)) {
+          out.innerHTML = '<p class="down">Enter a valid 42-character <code>0x…</code> Hyperliquid address.</p>';
+          return;
+        }
+        out.innerHTML = "<p>Fetching live positions from Hyperliquid…</p>";
+        try {
+          const [state, mids] = await Promise.all([
+            postInfo({ type: "clearinghouseState", user: clean }),
+            postInfo({ type: "allMids" }),
+          ]);
+          const m = state.marginSummary || {};
+          const acc = Number(m.accountValue || 0);
+          const ntl = Number(m.totalNtlPos || 0);
+          const rows = (state.assetPositions || [])
+            .map((x) => x.position || {})
+            .filter((p) => Number(p.szi || 0) !== 0)
+            .map((p) => {
+              const szi = Number(p.szi);
+              const entry = Number(p.entryPx || 0);
+              const mark = Number(mids[p.coin] || entry);
+              const notional = Math.abs(szi) * mark;
+              const upnl = Number(p.unrealizedPnl || 0);
+              const liq = p.liquidationPx ? Number(p.liquidationPx) : null;
+              const dist = liq && mark > 0 ? (Math.abs(mark - liq) / mark) * 100 : null;
+              return { coin: p.coin, side: szi > 0 ? "LONG" : "SHORT", notional, entry, mark, upnl, dist };
+            })
+            .sort((a, b) => b.notional - a.notional);
+
+          let html = '<div class="scan-summary"><span>Wallet: <strong>' + clean.slice(0, 8) + "…" + clean.slice(-6) + "</strong></span>"
+            + "<span>Account: <strong>" + fmtUsd(acc) + "</strong></span>"
+            + "<span>Notional: <strong>" + fmtUsd(ntl) + "</strong></span></div>";
+
+          if (!rows.length) {
+            html += "<p>No open perpetual positions right now.</p>";
+          } else {
+            html += "<table><thead><tr><th>Market</th><th>Side</th><th>Notional</th><th>Entry</th><th>Liq dist</th><th>uPnL</th></tr></thead><tbody>";
+            for (const r of rows.slice(0, 12)) {
+              const sc = r.side === "LONG" ? "up" : "down";
+              const pc = r.upnl >= 0 ? "up" : "down";
+              html += "<tr><td>" + r.coin + '</td><td class="' + sc + '">' + r.side + "</td><td>" + fmtUsd(r.notional)
+                + "</td><td>$" + r.entry.toLocaleString(undefined, { maximumFractionDigits: 4 }) + "</td><td>"
+                + (r.dist !== null ? r.dist.toFixed(1) + "%" : "n/a")
+                + '</td><td class="' + pc + '">' + fmtUsd(r.upnl) + "</td></tr>";
+            }
+            html += "</tbody></table>";
+          }
+          html += '<div class="scan-cta"><span>Want instant Telegram alerts when this wallet flips or nears liquidation?</span>'
+            + '<a class="button primary" style="min-height:40px;padding:0 16px" href="https://t.me/HyperTapeHLBot?start=web">Track in @HyperTapeHLBot ↗</a></div>';
+          out.innerHTML = html;
+        } catch (err) {
+          out.innerHTML = '<p class="down">Could not load live Hyperliquid data (' + String(err.message || err) + '). Use <code>/wallet</code> inside <a href="https://t.me/HyperTapeHLBot">@HyperTapeHLBot</a>.</p>';
+        }
+      }
+
+      async function loadMarkets() {
+        out.innerHTML = "<p>Fetching live Hyperliquid open interest &amp; funding…</p>";
+        try {
+          const data = await postInfo({ type: "metaAndAssetCtxs" });
+          const uni = data[0].universe || [];
+          const ctxs = data[1] || [];
+          const rows = uni.map((u, i) => {
+            const c = ctxs[i] || {};
+            const mark = Number(c.markPx || 0);
+            const oi = Number(c.openInterest || 0) * mark;
+            const vol = Number(c.dayNtlVlm || 0);
+            const apr = Number(c.funding || 0) * 24 * 365 * 100;
+            return { coin: u.name, mark, oi, vol, apr };
+          }).sort((a, b) => b.oi - a.oi).slice(0, 10);
+
+          let html = "<table><thead><tr><th>Market</th><th>Mark</th><th>Open Interest</th><th>24h Vol</th><th>Funding APR</th></tr></thead><tbody>";
+          for (const r of rows) {
+            const fc = r.apr >= 0 ? "up" : "down";
+            html += "<tr><td>" + r.coin + "</td><td>$" + r.mark.toLocaleString(undefined, { maximumFractionDigits: 4 })
+              + "</td><td>" + fmtUsd(r.oi) + "</td><td>" + fmtUsd(r.vol)
+              + '</td><td class="' + fc + '"><span>' + (r.apr >= 0 ? "+" : "") + r.apr.toFixed(1) + "%</span></td></tr>";
+          }
+          html += "</tbody></table>";
+          html += '<div class="scan-cta"><span>Get live Smart Money Pulse &amp; liquidation clusters every 4 hours.</span>'
+            + '<a class="button primary" style="min-height:40px;padding:0 16px" href="https://t.me/HyperTapeHL">Join @HyperTapeHL ↗</a></div>';
+          out.innerHTML = html;
+        } catch (err) {
+          out.innerHTML = '<p class="down">Could not load live market data (' + String(err.message || err) + ").</p>";
+        }
+      }
+
+      form.addEventListener("submit", function (e) {
+        e.preventDefault();
+        inspectWallet(input.value);
+      });
+      mkBtn.addEventListener("click", loadMarkets);
+      document.querySelectorAll(".chip[data-addr]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          input.value = btn.getAttribute("data-addr");
+          inspectWallet(input.value);
+        });
+      });
+    })();
+  </script>
 </body>
 </html>

@@ -35,15 +35,24 @@ Track **70+ PnL-scored Hyperliquid smart-money wallets**, real-time whale positi
 
 ---
 
-## Open-Source CLI (`hl_snapshot.py`)
+## Open-Source CLI (`hl_snapshot.py`) & Live Web Inspector
 
-Want a quick zero-dependency terminal lookup for any Hyperliquid address?
+Want a quick zero-dependency terminal lookup for any Hyperliquid address or top perp markets (OI & funding)?
 
 ```bash
+# Inspect any Hyperliquid wallet (positions, leverage, liquidation distance, uPnL)
 python3 hl_snapshot.py 0x6fadc31ce2fd163b1aeecbd43ef1293e5150430d
+
+# Machine-readable JSON output for scripts & AI agents
+python3 hl_snapshot.py 0x6fadc31ce2fd163b1aeecbd43ef1293e5150430d --json
+
+# Top Hyperliquid perpetuals by Open Interest & annualized funding rate
+python3 hl_snapshot.py markets --limit 15
 ```
 
-No external packages required — uses Python's standard library against Hyperliquid's public read-only `/info` API.
+Or try the **browser-based Live Wallet & Market Inspector** directly on [ivaneremeev00.github.io/hypertape/#scanner](https://ivaneremeev00.github.io/hypertape/#scanner) — queries Hyperliquid's public read-only `/info` API with zero wallet connection.
+
+No external packages required — uses Python's standard library against Hyperliquid's public read-only `/info` API. Licensed under the [MIT License](LICENSE).
 
 For continuous 24/7 smart-money tracking, PnL-scored leaderboards, and instant Telegram alerts without maintaining your own server, open **[@HyperTapeHLBot](https://t.me/HyperTapeHLBot)** or join **[@HyperTapeHL](https://t.me/HyperTapeHL)**.
 
