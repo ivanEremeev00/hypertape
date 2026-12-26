@@ -12,15 +12,40 @@ license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = []
 
+# Only hypertape-copy needs these. The MCP server and hypertape-cli stay standard library only.
+[project.optional-dependencies]
+copy = [
+    "coincurve==21.0.0",
+    "msgpack==1.2.4",
+    "websocket-client==1.9.2",
+    "tomli==2.3.0; python_version < '3.11'",
+]
+
+[dependency-groups]
+dev = ["hypertape-mcp[copy]", "pytest>=8", "ruff>=0.14"]
+
 [project.urls]
 Repository = "https://github.com/ivanEremeev00/hypertape"
 
 [project.scripts]
 hypertape-mcp = "hypertape_mcp:main"
 hypertape-cli = "hl_snapshot:main"
+hypertape-copy = "hypertape_copy.cli:main"
 
 [tool.setuptools]
 py-modules = ["hl_snapshot", "hypertape_mcp", "hypertape_http", "copyability"]
+packages = ["hypertape_copy"]
+package-dir = { "hypertape_copy" = "src/hypertape_copy" }
+
+[tool.uv.sources]
+hypertape-mcp = { workspace = true }
+
+[tool.uv.workspace]
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = [".", "src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+src = [".", "src", "tests"]

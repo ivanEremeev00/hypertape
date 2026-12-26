@@ -7,7 +7,7 @@
 
 Track **70+ PnL-scored Hyperliquid smart-money wallets**, real-time whale position flips, net smart-money positioning across 70+ perps, and liquidation magnet clusters — straight inside Telegram with zero wallet connection required.
 
-[Connect an AI agent](#mcp-server-for-ai-agents-claude-cursor-windsurf-vs-code) · [Check wallet copyability](https://hypertape.tgharbor.fyi/#scanner)
+[Copy wallets with your own bot](#self-hosted-copy-trading-bot-hypertape-copy) · [Connect an AI agent](#mcp-server-for-ai-agents-claude-cursor-windsurf-vs-code) · [Check wallet copyability](https://hypertape.tgharbor.fyi/#scanner)
 
 ---
 
@@ -35,6 +35,80 @@ Track **70+ PnL-scored Hyperliquid smart-money wallets**, real-time whale positi
   - `/watch <0x...>` — Custom real-time wallet watchlist (up to 15 wallets in Pro, 50 in Alpha)
   - `/alerts` — Custom USD notional & coin filters (`$25k` / `$100k` / `$250k` / `$500k`)
   - **24-Hour Free Pro Trial** included inside the bot, plus native **Telegram Stars** checkout (no credit card forms, no wallet keys).
+
+---
+
+## Self-hosted copy-trading bot (`hypertape-copy`)
+
+`hypertape-copy` runs on your own computer and mirrors the position changes of Hyperliquid wallets you choose. It starts in dry-run, uses a key that cannot withdraw, and has hard loss and size limits on by default.
+
+> **Fee: 0.03% builder fee per fill, on top of Hyperliquid's fee.** It goes to `0x09aa514243B0c124E645b0c2D6f558251de248C8` and is charged on both the open and the close, whether the trade wins or loses. Your own wallet must approve it before live trading, and you can revoke it at any time. The setting is `builder_fee_tenths_bp = 30`.
+
+> **Risk.** Copy trading can lose money, including more than the daily limit if a market gaps. Past performance proves nothing. This is not financial advice.
+
+### Start in dry-run
+
+You need [uv](https://docs.astral.sh/uv/) and Linux or macOS. The lockfile pins every dependency by hash.
+
+```bash
+git clone https://github.com/ivanEremeev00/hypertape && cd hypertape
+uv sync --frozen --no-dev --extra copy
+source .venv/bin/activate
+
+hypertape-copy feed                      # copyable wallets from the public feed
+hypertape-copy init --account 0xYOUR_ACCOUNT --follow 0xWALLET_FROM_THE_FEED
+hypertape-copy run                       # paper trading on real prices
+hypertape-copy status
+```
+
+`init` writes `~/.config/hypertape-copy/config.toml` with mode 600 and a new **agent key**. An agent can trade for your account but cannot withdraw. Never put your main wallet key in the config: the bot refuses to run with it. Use `--leader 0x…` for a wallet that is not in the feed.
+
+### Go live
+
+1. Open the link printed by `init`, check that the page shows your agent address, and sign both approvals with your own wallet. The [connect page](docs/connect.html) is static and never asks for a private key.
+2. Set `mode = "live"` in the config.
+3. Run `hypertape-copy run --live`. Both the setting and the flag are required.
+
+Agent approvals expire. The bot warns 14, 7 and 1 days before. To renew, stop the bot, run `hypertape-copy init --rotate-agent` and approve the new agent. Approving a new agent replaces the old one, so use one bot per account.
+
+### Stop
+
+| Command | Effect |
+| --- | --- |
+| `hypertape-copy kill` | Cancels the bot's orders and halts it. **Positions stay open.** Creating a file named `KILL` in the state directory does the same while the bot runs. |
+| `hypertape-copy flatten --confirm` | Closes every bot-owned position with reduce-only orders. Stop the bot first. |
+| `hypertape-copy resume` | Clears the kill switch and any halt. |
+
+Stopping the bot in any other way also leaves positions open, and nothing manages them until the next run.
+
+### Limits
+
+Every order passes one check in [`risk.py`](src/hypertape_copy/risk.py), in dry-run too.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `max_order_usd` | 100 | per opening order |
+| `max_coin_usd` | 300 | bot exposure per coin |
+| `max_total_usd` | 500 | bot exposure in total |
+| `max_leverage` | 3 | account notional divided by equity, your manual positions included |
+| `max_daily_loss_usd` | 50 | UTC day, includes unrealized PnL and fees, survives restarts |
+| `max_orders_per_min` | 10 | two are reserved for exits |
+| `max_slippage_bps` | 50 | 0.5% from the mid price |
+
+Exits may be larger than `max_order_usd`, because they only reduce a bot-owned position. When the daily loss limit is reached, or exposure rises above a cap, new entries stop and exits continue until you run `resume`. A daily loss halt stays until the next UTC day unless you raise the limit. The bot fills caps to 90%, so small price moves do not trigger the halt.
+
+### How it copies
+
+- **Sizing.** A leader position worth 10% of the leader's equity becomes 10% of yours, before limits. Several leaders share your equity equally. Leader equity counts perps value, or USDC in unified accounts. Other spot tokens and vaults are ignored, which can make a leader look smaller and your copy larger, up to your limits.
+- **Only new changes.** Positions a leader already holds at start are skipped, and so are trades opened while the bot was offline. If a leader closes a copied position while the bot is offline, the bot closes its part on the next start.
+- **Your own trades are not touched.** The bot records how much of each position it owns. It does not enter a coin where you already have a position, and it never closes more than its own share. If you close a copied position by hand, it is not reopened.
+- **Missing data means hold.** If a leader cannot be read, is stale or shows zero equity, its copied positions stay as they are.
+- **Feed wallets.** A wallet in `feed_leaders` that loses its Swing or Intraday badge gets no new entries. Exits continue. The feed only validates wallets. It cannot start trades or change limits.
+- **Orders.** Entries set isolated margin and send immediate-or-cancel limit orders. Orders under Hyperliquid's $10 minimum wait until the difference is large enough.
+
+Not covered: spot, HIP-3 markets, sub-accounts and vaults. Funding payments are not part of the bot's PnL or its daily loss check.
+
+There is no telemetry. The bot contacts Hyperliquid and, with `feed_leaders` or `hypertape-copy feed`, the wallet feed.
 
 ---
 
@@ -137,7 +211,7 @@ In [VS Code](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
 
 ### Self-host with Python or Docker
 
-From a checkout, use Python 3.10+ in a virtual environment. Installing the package adds `hypertape-mcp` and `hypertape-cli`. Both commands use only the standard library at runtime. Run the offline suite with `python3 -m unittest discover -s tests` or `pytest`.
+From a checkout, use Python 3.10+ in a virtual environment. Installing the package adds `hypertape-mcp` and `hypertape-cli`. Both commands use only the standard library at runtime. Run the offline test suite with `uv run --frozen pytest`.
 
 ```bash
 python3 -m pip install .

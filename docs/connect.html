@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-iwPzV2XWo7sFD6juRIwhPijnFI5eh31z+jL+X5+zLVU='; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://api.hyperliquid.xyz https://api.hyperliquid-testnet.xyz; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0b0f17">
+  <meta name="robots" content="noindex">
+  <meta name="description" content="Approve a trade-only agent and the 0.03% builder fee for the self-hosted HyperTape Copy bot. Your own wallet signs both.">
+  <link rel="canonical" href="https://hypertape.tgharbor.fyi/connect.html">
+  <link rel="icon" type="image/png" href="/assets/avatar.png">
+  <title>Connect HyperTape Copy to Hyperliquid</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --canvas: #0b0f17; --panel: #131a26; --line: #273243; --muted: #a4b2c7;
+      --green: #00e599; --red: #ff607b; --amber: #ffcc60; --white: #f3f6fb;
+    }
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    body {
+      margin: 0; background: var(--canvas); color: var(--white);
+      font: 16px/1.55 Arial, "Liberation Sans", sans-serif; -webkit-font-smoothing: antialiased;
+    }
+    h1, h2, p, dl, dd, ol { margin: 0 }
+    h1, h2 { line-height: 1.12; letter-spacing: -.04em }
+    p, dt, li { color: var(--muted) }
+    a { color: inherit }
+    a:hover { color: var(--green) }
+    :is(a, button, input, select, summary):focus-visible { outline: 3px solid white; outline-offset: 3px }
+    .wrap { width: min(760px, 90%); margin: auto }
+    header, footer { font-size: 15px; color: var(--muted) }
+    header { border-bottom: 1px solid var(--line) }
+    nav { display: flex; align-items: center; gap: 24px; min-height: 82px }
+    nav a { text-decoration: none }
+    .brand {
+      display: flex; align-items: center; gap: 11px; margin-right: auto;
+      color: var(--white); font-size: 24px; font-weight: 750; letter-spacing: -.05em;
+    }
+    main { padding-block: clamp(40px, 6vw, 68px) }
+    h1 { font-size: clamp(34px, 5vw, 48px); margin-bottom: 16px; text-wrap: balance }
+    h2 { font-size: 23px }
+    .intro { font-size: 18px }
+    section {
+      margin-top: 18px; padding: clamp(18px, 3.4vw, 28px);
+      background: var(--panel); border: 1px solid var(--line); border-radius: 15px;
+    }
+    section > * + * { margin-top: 14px }
+    .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px }
+    .state { font-size: 14px; font-weight: bold; color: var(--muted) }
+    .state.done { color: var(--green) }
+    .fee { border-color: #28504b; background: linear-gradient(115deg, #102d2b, var(--panel) 70%) }
+    .fee strong { color: var(--white) }
+    dl { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px 16px; font-size: 15px }
+    code, .mono { font: 14px/1.5 "SFMono-Regular", Consolas, "Liberation Mono", monospace; overflow-wrap: anywhere; color: var(--white) }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center }
+    button {
+      min-height: 48px; padding: 0 22px; border: 1px solid #394658; border-radius: 9px;
+      background: transparent; color: var(--white); font-family: inherit; font-size: 16px; font-weight: 700; cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #192431; border-color: var(--muted) }
+    button.primary { color: #042419; background: var(--green); border-color: transparent }
+    button.primary:hover:not(:disabled) { background: #51f5bd }
+    button:disabled { opacity: .45; cursor: not-allowed }
+    label { color: var(--muted); font-size: 15px }
+    input[type="text"], select {
+      min-height: 46px; padding: 0 14px; border-radius: 9px; border: 1px solid #394658;
+      background: var(--canvas); color: var(--white); font: 14px/1.4 Consolas, monospace;
+    }
+    input[type="text"] { width: 100%; margin-top: 6px }
+    .check { display: flex; gap: 10px; align-items: flex-start }
+    .check input { width: 20px; height: 20px; margin: 2px 0 0; flex-shrink: 0; accent-color: var(--green) }
+    .warn { color: var(--amber) }
+    .bad { color: var(--red) }
+    .good { color: var(--green) }
+    #message { overflow-wrap: anywhere; font-weight: bold }
+    #message:empty { display: none }
+    ol { padding-left: 22px }
+    footer { border-top: 1px solid var(--line); padding-block: 28px; font-size: 14px }
+    @media (max-width: 520px) {
+      dl { grid-template-columns: 1fr; gap: 2px }
+      dd + dt { margin-top: 8px }
+      button { width: 100% }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <nav class="wrap" aria-label="Main navigation">
+      <a class="brand" href="/">
+        <svg width="34" height="32" viewBox="0 0 45 40" aria-hidden="true"><path fill="#00e599" d="M0 40h9l4.5-18h-9zM13 40h9l7.5-30h-9zM26 40h9l10-40h-9z"/></svg>HyperTape
+      </a>
+      <a href="https://github.com/ivanEremeev00/hypertape">Source code</a>
+    </nav>
+  </header>
+
+  <main class="wrap">
+    <h1>Connect your copy bot</h1>
+    <p class="intro">Your wallet signs two approvals for the bot that runs on your own computer. This page never asks for a private key or a seed phrase.</p>
+
+    <section class="fee" aria-labelledby="fee-title">
+      <h2 id="fee-title">The fee</h2>
+      <p><strong>0.03% builder fee per fill, on top of Hyperliquid's fee.</strong> A $100 order costs $0.03. It is charged when a position opens and again when it closes, whether the trade wins or loses.</p>
+      <dl><dt>Paid to</dt><dd><code>0x09aa514243B0c124E645b0c2D6f558251de248C8</code></dd></dl>
+    </section>
+
+    <section aria-labelledby="wallet-title">
+      <div class="head">
+        <h2 id="wallet-title">Your account</h2>
+        <label>Network <select id="network"><option value="mainnet">Mainnet</option><option value="testnet">Testnet</option></select></label>
+      </div>
+      <p>Connect the main wallet of the Hyperliquid account you want to trade with.</p>
+      <div class="row" id="wallets"></div>
+      <dl id="account-row" hidden><dt>Connected</dt><dd><code id="account"></code></dd></dl>
+    </section>
+
+    <section aria-labelledby="agent-title">
+      <div class="head"><h2 id="agent-title">Step 1. Approve the agent</h2><span class="state" id="agent-state"></span></div>
+      <p>The agent can place and cancel orders. It has no withdrawal rights.</p>
+      <div>
+        <label for="agent">Agent address printed by <code>hypertape-copy init</code></label>
+        <input id="agent" type="text" spellcheck="false" autocomplete="off" placeholder="0x…">
+      </div>
+      <label class="check"><input type="checkbox" id="confirm"><span>This address matches the one in my own terminal. <span class="warn">If someone sent you this link, stop: approving their agent lets them trade your account.</span></span></label>
+      <div class="row">
+        <button class="primary" id="approve-agent" disabled>Sign agent approval</button>
+        <label>Valid for <select id="days"><option value="30">30 days</option><option value="90" selected>90 days</option><option value="179">179 days</option></select></label>
+      </div>
+    </section>
+
+    <section aria-labelledby="builder-title">
+      <div class="head"><h2 id="builder-title">Step 2. Approve the builder fee</h2><span class="state" id="builder-state"></span></div>
+      <p>This lets the bot attach a fee of at most 0.03% to its orders. The bot does not start live trading without it.</p>
+      <div class="row">
+        <button class="primary" id="approve-builder" disabled>Sign 0.03% fee approval</button>
+      </div>
+    </section>
+
+    <p id="message" role="status" aria-live="polite" style="margin-top:18px"></p>
+
+    <section aria-labelledby="revoke-title">
+      <h2 id="revoke-title">Revoke at any time</h2>
+      <p>Setting the fee to 0% removes the approval. The bot then stops opening positions. It can still close them, without our fee.</p>
+      <button id="revoke-builder" disabled>Revoke fee (sign 0%)</button>
+      <p>To remove the agent, open the API page on <a href="https://app.hyperliquid.xyz/API" rel="noopener noreferrer">app.hyperliquid.xyz</a> and remove <code>hypertape-copy</code>.</p>
+    </section>
+
+    <section aria-labelledby="next-title">
+      <h2 id="next-title">After signing</h2>
+      <ol>
+        <li>Put your account address in <code>account_address</code> in the bot's config.</li>
+        <li>Run <code>hypertape-copy run</code> first. It is a dry-run and sends no orders.</li>
+        <li>For live trading, set <code>mode = "live"</code> and run <code>hypertape-copy run --live</code>.</li>
+      </ol>
+      <p class="warn">Copy trading can lose money. Past performance proves nothing. This is not financial advice.</p>
+    </section>
+  </main>
+
+  <footer><p class="wrap">This page has no analytics and loads no outside scripts. It talks only to your wallet and Hyperliquid's API.</p></footer>
+
+  <script>
+"use strict";
+// payloads:start (tests/test_copybot_connect.py runs this block in Node)
+const BUILDER = "0x09aa514243B0c124E645b0c2D6f558251de248C8";
+const MAX_FEE_RATE = "0.03%";
+const AGENT_NAME = "hypertape-copy";
+const DOMAIN_TYPE = [
+  { name: "name", type: "string" }, { name: "version", type: "string" },
+  { name: "chainId", type: "uint256" }, { name: "verifyingContract", type: "address" },
+];
+const FIELDS = {
+  approveAgent: [
+    { name: "hyperliquidChain", type: "string" }, { name: "agentAddress", type: "address" },
+    { name: "agentName", type: "string" }, { name: "nonce", type: "uint64" },
+  ],
+  approveBuilderFee: [
+    { name: "hyperliquidChain", type: "string" }, { name: "maxFeeRate", type: "string" },
+    { name: "builder", type: "address" }, { name: "nonce", type: "uint64" },
+  ],
+};
+const PRIMARY = {
+  approveAgent: "HyperliquidTransaction:ApproveAgent",
+  approveBuilderFee: "HyperliquidTransaction:ApproveBuilderFee",
+};
+const isAddress = (value) => /^0x[0-9a-fA-F]{40}$/.test(value);
+const looksLikeKey = (value) => /(^|[^0-9a-fA-F])(0x)?[0-9a-fA-F]{64}($|[^0-9a-fA-F])/i.test(value) || value.trim().split(/\s+/).length >= 12;
+
+function agentAction(agent, days, network, chainId, nonce) {
+  // Named, because Hyperliquid lists only named agents, and the bot checks that list.
+  const until = nonce + days * 86400000;
+  return base("approveAgent", network, chainId, {
+    agentAddress: agent.toLowerCase(), agentName: `${AGENT_NAME} valid_until ${until}`, nonce,
+  });
+}
+function builderAction(rate, network, chainId, nonce) {
+  return base("approveBuilderFee", network, chainId, { maxFeeRate: rate, builder: BUILDER.toLowerCase(), nonce });
+}
+function base(type, network, chainId, rest) {
+  return {
+    type, hyperliquidChain: network === "testnet" ? "Testnet" : "Mainnet",
+    signatureChainId: "0x" + Number(chainId).toString(16), ...rest,
+  };
+}
+function typedData(action) {
+  const fields = FIELDS[action.type];
+  return {
+    domain: {
+      name: "HyperliquidSignTransaction", version: "1", chainId: Number(action.signatureChainId),
+      verifyingContract: "0x0000000000000000000000000000000000000000",
+    },
+    types: { EIP712Domain: DOMAIN_TYPE, [PRIMARY[action.type]]: fields },
+    primaryType: PRIMARY[action.type],
+    message: Object.fromEntries(fields.map(({ name }) => [name, action[name]])),
+  };
+}
+function splitSignature(hex) {
+  if (!/^0x[0-9a-fA-F]{130}$/.test(hex)) throw new Error("The wallet returned an unsupported signature. Smart contract wallets cannot sign this.");
+  const v = parseInt(hex.slice(130), 16);
+  return { r: "0x" + hex.slice(2, 66), s: "0x" + hex.slice(66, 130), v: v < 27 ? v + 27 : v };
+}
+// payloads:end
+
+const API = { mainnet: "https://api.hyperliquid.xyz", testnet: "https://api.hyperliquid-testnet.xyz" };
+const $ = (id) => document.getElementById(id);
+const providers = new Map();
+let provider = null, account = null, busy = false, lastNonce = 0;
+
+function say(text, tone = "") { $("message").textContent = text; $("message").className = tone; }
+function agent() { return $("agent").value.trim(); }
+
+function render() {
+  const framed = window.top !== window.self;
+  const ready = Boolean(account) && !busy && !framed;
+  $("approve-agent").disabled = !(ready && isAddress(agent()) && $("confirm").checked);
+  $("approve-builder").disabled = $("revoke-builder").disabled = !ready;
+  $("account-row").hidden = !account;
+  $("account").textContent = account || "";
+  if (framed) say("Open this page directly. It does not work inside another site.", "bad");
+}
+
+async function post(path, body) {
+  const response = await fetch(API[$("network").value] + path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error(`Hyperliquid answered with HTTP ${response.status}. Try again in a minute.`);
+  return response.json();
+}
+
+function mark(id, done, text) { $(id).textContent = text; $(id).className = done ? "state done" : "state"; }
+
+async function refresh() {
+  mark("agent-state", false, ""); mark("builder-state", false, "");
+  if (!account) return;
+  const who = account, network = $("network").value;
+  try {
+    const [agents, fee] = await Promise.all([
+      post("/info", { type: "extraAgents", user: who }),
+      post("/info", { type: "maxBuilderFee", user: who, builder: BUILDER.toLowerCase() }),
+    ]);
+    if (who !== account || network !== $("network").value) return;
+    const found = agents.find((item) => item.address.toLowerCase() === agent().toLowerCase() && item.validUntil > Date.now());
+    mark("agent-state", found, found ? `Approved until ${new Date(found.validUntil).toISOString().slice(0, 10)}` : "Not approved yet");
+    mark("builder-state", fee >= 30, fee >= 30 ? `Approved up to ${fee / 1000}%` : "Not approved yet");
+  } catch (error) {
+    say(`Could not read the current approvals. ${error.message}`, "warn");
+  }
+}
+
+function setAccount(list) {
+  account = Array.isArray(list) && isAddress(list[0] || "") ? list[0].toLowerCase() : null;
+  render();
+  refresh();
+}
+
+async function connect(candidate) {
+  try {
+    say("");
+    const accounts = await candidate.request({ method: "eth_requestAccounts" });
+    if (provider && provider.removeListener) provider.removeListener("accountsChanged", setAccount);
+    provider = candidate;
+    if (provider.on) provider.on("accountsChanged", setAccount);
+    setAccount(accounts);
+  } catch (error) {
+    say(error && error.code === 4001 ? "You declined the connection." : "The wallet did not connect. Unlock it and try again.", "warn");
+  }
+}
+
+async function submit(build, success) {
+  if (busy) return;
+  busy = true; render();
+  try {
+    say("Check the details in your wallet, then sign.");
+    const signer = account, network = $("network").value;
+    // Wallets require the signing domain to match their current chain. Hyperliquid accepts any chain here.
+    const chainId = parseInt(await provider.request({ method: "eth_chainId" }), 16);
+    const nonce = lastNonce = Math.max(Date.now(), lastNonce + 1);
+    const action = build(network, chainId, nonce);
+    const signature = await provider.request({
+      method: "eth_signTypedData_v4", params: [signer, JSON.stringify(typedData(action))],
+    });
+    if (signer !== account || network !== $("network").value) throw new Error("The account or network changed. Nothing was sent.");
+    say("Sending to Hyperliquid…");
+    const answer = await post("/exchange", { action, nonce, signature: splitSignature(signature), vaultAddress: null });
+    if (answer.status !== "ok") throw new Error(explain(String(answer.response)));
+    say(success, "good");
+  } catch (error) {
+    say(error && error.code === 4001 ? "You declined the signature. Nothing was sent." : (error && error.message) || "Something went wrong. Nothing was approved.", "bad");
+  } finally {
+    busy = false; render(); refresh();
+  }
+}
+
+function explain(text) {
+  if (/builder has insufficient balance/i.test(text)) return "Hyperliquid refused: our builder address does not hold the required balance right now. This is on our side. Nothing was approved.";
+  if (/must deposit/i.test(text)) return "This account has no Hyperliquid deposit on this network yet. Deposit first, then sign again.";
+  return `Hyperliquid refused: ${text}`;
+}
+
+function showWallets() {
+  const box = $("wallets");
+  box.textContent = "";
+  if (!providers.size && window.ethereum) providers.set("injected", { name: "browser wallet", provider: window.ethereum });
+  if (!providers.size) {
+    const note = document.createElement("p");
+    note.className = "warn";
+    note.textContent = "No wallet found. Install MetaMask or Rabby, or open this page in your wallet's browser, then reload.";
+    box.append(note);
+  }
+  for (const { name, provider: candidate } of providers.values()) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = `Connect ${name}`;
+    button.addEventListener("click", () => connect(candidate));
+    box.append(button);
+  }
+}
+
+function checkAgentInput() {
+  const value = agent();
+  $("confirm").checked = false;
+  if (looksLikeKey(value)) {
+    $("agent").value = "";
+    say("That looks like a private key or a seed phrase. It was cleared and not sent anywhere. Enter only the public agent address.", "bad");
+  } else if (value && !isAddress(value)) {
+    say("The agent address must be 0x followed by 40 hex digits.", "warn");
+  } else if (value && value.toLowerCase() === account) {
+    $("agent").value = "";
+    say("That is your main account. Enter the agent address from your terminal.", "bad");
+  } else {
+    say("");
+  }
+  render();
+  refresh();
+}
+
+const query = new URLSearchParams(location.search);
+if (query.get("network") === "testnet") $("network").value = "testnet";
+const given = (query.get("agent") || "").trim();
+if (isAddress(given)) {
+  $("agent").value = given;
+} else if (given) {
+  history.replaceState(null, "", location.pathname); // do not leave a pasted key in the address bar
+  say("The agent address in this link is not valid. Copy the link from your terminal again.", "bad");
+}
+
+$("agent").addEventListener("change", checkAgentInput);
+$("agent").addEventListener("input", render);
+$("confirm").addEventListener("change", render);
+$("network").addEventListener("change", () => { say(""); refresh(); });
+$("approve-agent").addEventListener("click", () => {
+  if (agent().toLowerCase() === account) { checkAgentInput(); return; }
+  submit((network, chain, nonce) => agentAction(agent(), Number($("days").value), network, chain, nonce),
+    "The agent is approved. Continue with step 2.");
+});
+$("approve-builder").addEventListener("click", () => submit(
+  (network, chain, nonce) => builderAction(MAX_FEE_RATE, network, chain, nonce),
+  "The 0.03% builder fee is approved. You can go back to your terminal."));
+$("revoke-builder").addEventListener("click", () => submit(
+  (network, chain, nonce) => builderAction("0%", network, chain, nonce),
+  "The builder fee is revoked. The bot will not open new positions."));
+
+window.addEventListener("eip6963:announceProvider", ({ detail }) => {
+  if (!detail || !detail.info || !detail.provider) return;
+  providers.delete("injected");
+  providers.set(detail.info.uuid, { name: String(detail.info.name).slice(0, 40), provider: detail.provider });
+  showWallets();
+});
+window.dispatchEvent(new Event("eip6963:requestProvider"));
+showWallets();
+render();
+  </script>
+</body>
+</html>
