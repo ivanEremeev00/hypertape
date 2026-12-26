@@ -26,7 +26,7 @@ from hypertape_copy.signing import Signer
 from hypertape_copy.ws import LeaderStream
 
 DAY = 86_400_000
-BUILDER = "0x09aa514243B0c124E645b0c2D6f558251de248C8"
+BUILDER = "0xA166AB3eA874981B6758D110F7640aDa73974824"
 
 
 @pytest.fixture
@@ -248,10 +248,10 @@ ORDER = {
 @pytest.mark.parametrize(
     "mainnet, action, expires, r, s, v",
     [
-        (True, ORDER, 1798000015000, "ae2d154792ecc8da5b26d621b0b0e1985999ea63396e996d682de2896673df95",
-         "44086c366cff8834fd182c35fbabe27fa17195c79f4a9047855be633eced7fdc", 27),
-        (False, ORDER, 1798000015000, "4807bb3da3c9fbc9ef3eab00fccf472795af6698f290c8661dfa2dbabb65ab24",
-         "1f0404b887b18dcaab8f4463c4191cce38ab52428fe35af0b5e526097d739f10", 27),
+        (True, ORDER, 1798000015000, "27506117ae58368b4efe559999d0e1556e6b0152789aad8dc8b0dfcce6758db2",
+         "4aff7e3eac9b0cb9e6fe8e302ef62b4fbad5260a73d737d4cd3e318b0f348747", 27),
+        (False, ORDER, 1798000015000, "ffd9fc8b4ae57ca4f5ac037f2368e28a5a5904daaf10fdfa1f26d19eacd200d6",
+         "761fbf8c793df6df0529704a0fd2295385fecf90830d158cfb2024b0c18547ee", 27),
         (True, {"type": "claimRewards"}, None, "64e1c4ad1ad2a5613149d23b1fc39ba84aec724ae84c0f4e26650f8b362b254e",
          "15242c8011f2fc0b327584a1eaeb991d079e9af1872d6f83182b3166299609b", 27),
         (False, {"type": "claimRewards"}, None, "64605d6d9575efe80332694b739b9f5d1db1c65c4c7f49c6c1fda3ccb7e649d6",

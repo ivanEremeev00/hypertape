@@ -16,7 +16,7 @@ from hypertape_copy.signing import Signer, eip712_digest
 
 PAGE = (Path(__file__).resolve().parents[1] / "docs" / "connect.html").read_text(encoding="utf-8")
 SCRIPT = re.search(r"<script>(.*?)</script>", PAGE, re.DOTALL)[1]
-BUILDER = "0x09aa514243b0c124e645b0c2d6f558251de248c8"
+BUILDER = "0xa166ab3ea874981b6758d110f7640ada73974824"
 NONCE = 1798000000000
 DAYS = 81
 UNTIL = NONCE + DAYS * 86_400_000
@@ -54,10 +54,10 @@ def test_approve_agent_payload():
 @pytest.mark.parametrize(
     "network, r, s, v",
     [
-        ("mainnet", "2511ab8337c49a1a45866a2c34fa853bdcf7f98576e9eb67caf46c420d68aaaa",
-         "56377ac68561db7623ba27ed178d97f9cce2583499d015cef5115df3d32b3686", 27),
-        ("testnet", "4d599124ec64081bc229f39c60c5e65133e2d045c95dbcfdcc76f85145500bdc",
-         "52da4157ce31fe4663ec7abed36d1b9c59c230b46dd4080f1aff2014028b774d", 28),
+        ("mainnet", "def6654b7ef76b9bf3b9069f910179a7eaaedf34131e7de5568ff9c8faaa0636",
+         "7ef887aec8e39a13cd3c0b85f592093fb220ca602e1803ffaca4725c19b09e26", 28),
+        ("testnet", "ed38994f21c9c5308d539a4ba9e953751308bb6d3c53bb822bfc4be316b6db4d",
+         "64195b655a0c5504786f2eaa135444c4e3626cebf16e8f1b64b7c55a88189dab", 28),
     ],
 )  # fmt: skip
 def test_builder_fee_signature_matches_the_official_sdk(network, r, s, v):

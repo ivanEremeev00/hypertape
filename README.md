@@ -42,7 +42,7 @@ Track **70+ PnL-scored Hyperliquid smart-money wallets**, real-time whale positi
 
 `hypertape-copy` runs on your own computer and mirrors the position changes of Hyperliquid wallets you choose. It starts in dry-run, uses a key that cannot withdraw, and has hard loss and size limits on by default.
 
-> **Fee: 0.03% builder fee per fill, on top of Hyperliquid's fee.** It goes to `0x09aa514243B0c124E645b0c2D6f558251de248C8` and is charged on both the open and the close, whether the trade wins or loses. Your own wallet must approve it before live trading, and you can revoke it at any time. The bot refuses any other builder address or fee in its config.
+> **Fee: 0.03% builder fee per fill, on top of Hyperliquid's fee.** It goes to `0xA166AB3eA874981B6758D110F7640aDa73974824` and is charged on both the open and the close, whether the trade wins or loses. Your own wallet must approve it before live trading, and you can revoke it at any time. The bot refuses any other builder address or fee in its config.
 
 > **Risk.** Copy trading can lose money, including more than the daily limit if a market gaps. Past performance proves nothing. This is not financial advice.
 

@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-BUILDER_ADDRESS = "0x09aa514243B0c124E645b0c2D6f558251de248C8"
+BUILDER_ADDRESS = "0xA166AB3eA874981B6758D110F7640aDa73974824"
 BUILDER_FEE_TENTHS_BP = 30  # tenths of a basis point: 30 = 3 bps = 0.03%
 
 SITE = "https://hypertape.tgharbor.fyi"
