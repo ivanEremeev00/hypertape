@@ -45,15 +45,8 @@ def fmt_usd(val: float) -> str:
     return f"{sign}${av:.2f}"
 
 
-def inspect_wallet(addr: str, as_json: bool) -> int:
-    state = post_info({"type": "clearinghouseState", "user": addr})
-    mids = post_info({"type": "allMids"})
-
-    margin = state.get("marginSummary", {})
-    account_val = float(margin.get("accountValue", 0) or 0)
-    total_ntl = float(margin.get("totalNtlPos", 0) or 0)
-    margin_used = float(margin.get("totalMarginUsed", 0) or 0)
-
+def position_rows(state: dict, prices: dict) -> list[dict]:
+    """Value open positions at the supplied prices, largest notional first."""
     parsed = []
     for item in state.get("assetPositions", []):
         p = item.get("position", {})
@@ -63,7 +56,7 @@ def inspect_wallet(addr: str, as_json: bool) -> int:
         coin = p.get("coin", "?")
         side = "LONG" if szi > 0 else "SHORT"
         entry = float(p.get("entryPx", 0) or 0)
-        mark = float(mids.get(coin, entry) or entry)
+        mark = float(prices.get(coin, entry) or entry)
         notional = abs(szi) * mark
         upnl = float(p.get("unrealizedPnl", 0) or 0)
         lev = p.get("leverage", {})
@@ -87,6 +80,18 @@ def inspect_wallet(addr: str, as_json: bool) -> int:
         )
 
     parsed.sort(key=lambda r: r["notional_usd"], reverse=True)
+    return parsed
+
+
+def inspect_wallet(addr: str, as_json: bool) -> int:
+    state = post_info({"type": "clearinghouseState", "user": addr})
+    mids = post_info({"type": "allMids"})
+
+    margin = state.get("marginSummary", {})
+    account_val = float(margin.get("accountValue", 0) or 0)
+    total_ntl = float(margin.get("totalNtlPos", 0) or 0)
+    margin_used = float(margin.get("totalMarginUsed", 0) or 0)
+    parsed = position_rows(state, mids)
 
     if as_json:
         print(
@@ -131,8 +136,8 @@ def fmt_px(val: float) -> str:
     return f"${val:,.6f}"
 
 
-def inspect_markets(limit: int, as_json: bool) -> int:
-    data = post_info({"type": "metaAndAssetCtxs"})
+def market_rows(data: list, *, min_oi_usd: float = 0, funding_digits: int = 5) -> list[dict]:
+    """Pair perp metadata and contexts by index, filtering before rounding."""
     universe = data[0].get("universe", [])
     ctxs = data[1]
 
@@ -142,6 +147,8 @@ def inspect_markets(limit: int, as_json: bool) -> int:
         mark = float(ctx.get("markPx") or 0)
         oi_coins = float(ctx.get("openInterest") or 0)
         oi_usd = oi_coins * mark
+        if min_oi_usd and oi_usd < min_oi_usd:
+            continue
         vol_usd = float(ctx.get("dayNtlVlm") or 0)
         funding_1h = float(ctx.get("funding") or 0)
         funding_apr = funding_1h * 24.0 * 365.0 * 100.0
@@ -151,11 +158,16 @@ def inspect_markets(limit: int, as_json: bool) -> int:
                 "mark_px": mark,
                 "open_interest_usd": round(oi_usd, 2),
                 "day_volume_usd": round(vol_usd, 2),
-                "funding_1h_pct": round(funding_1h * 100.0, 5),
+                "funding_1h_pct": round(funding_1h * 100.0, funding_digits),
                 "funding_apr_pct": round(funding_apr, 2),
             }
         )
 
+    return rows
+
+
+def inspect_markets(limit: int, as_json: bool) -> int:
+    rows = market_rows(post_info({"type": "metaAndAssetCtxs"}))
     rows.sort(key=lambda r: r["open_interest_usd"], reverse=True)
     top = rows[: max(1, limit)]
 

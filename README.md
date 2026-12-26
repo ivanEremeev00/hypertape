@@ -6,6 +6,8 @@
 
 Track **70+ PnL-scored Hyperliquid smart-money wallets**, real-time whale position flips, net smart-money positioning across 70+ perps, and liquidation magnet clusters — straight inside Telegram with zero wallet connection required.
 
+[Connect an AI agent](#mcp-server-for-ai-agents-claude-cursor-windsurf-vs-code) · [Open the live scanner](https://ivaneremeev00.github.io/hypertape/#scanner)
+
 ---
 
 ## Live Visual Cards
@@ -32,6 +34,66 @@ Track **70+ PnL-scored Hyperliquid smart-money wallets**, real-time whale positi
   - `/watch <0x...>` — Custom real-time wallet watchlist (up to 15 wallets in Pro, 50 in Alpha)
   - `/alerts` — Custom USD notional & coin filters (`$25k` / `$100k` / `$250k` / `$500k`)
   - **24-Hour Free Pro Trial** included inside the bot, plus native **Telegram Stars** checkout (no credit card forms, no wallet keys).
+
+---
+
+## MCP Server for AI Agents (Claude, Cursor, Windsurf, VS Code)
+
+Ask your agent *“Which five Hyperliquid perps have the most negative hourly funding, and how much open interest does each have?”*
+
+**HyperTape MCP v1.1.0** runs locally over stdio with Python 3.10+ and the standard library. **Zero API keys. Zero wallet keys.** All five tools are read-only. They query Hyperliquid’s public [`/info` endpoint](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint) and never sign transactions, place orders or touch funds. Wallet lookups send only the public address and query type.
+
+| Tool | Arguments | Returns |
+| --- | --- | --- |
+| `hyperliquid_wallet_positions` | `address` | Account value, margin used, margin as a percentage of equity and open perps sorted by notional |
+| `hyperliquid_top_markets` | `limit=15` (1–50), `sort_by="open_interest"` | Perps ranked by `open_interest`, `volume` (24h) or `funding_abs` |
+| `hyperliquid_funding_extremes` | `limit=10` (1–25 per side) | Highest positive and most negative hourly funding among markets with at least $100,000 in open interest |
+| `hyperliquid_wallet_fills` | `address`, `limit=20` (1–50) | Latest trades first, with side, direction, price, size, notional, closed PnL and fees |
+| `hyperliquid_mid_prices` | Optional `coins` such as `["btc", "ETH"]` | Requested mids and missing symbols, or all mids and a count when omitted |
+
+Use a public `0x` address with 40 hex digits. Funding APR is the current hourly rate multiplied by 8,760, without compounding.
+
+### Claude Desktop, Cursor and Windsurf
+
+Merge **one** of these entries into your client's MCP configuration (`claude_desktop_config.json` for Claude Desktop or `.cursor/mcp.json` for Cursor). Restart the client and check that it lists five HyperTape tools.
+
+**From GitHub with [uv](https://docs.astral.sh/uv/)** — runs `uvx --from git+https://github.com/ivanEremeev00/hypertape hypertape-mcp`.
+
+```json
+{
+  "mcpServers": {
+    "hypertape": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/ivanEremeev00/hypertape", "hypertape-mcp"]
+    }
+  }
+}
+```
+
+**From a local checkout** — runs `python3 hypertape_mcp.py` without installation. Replace the path with the absolute path to the script and keep `hl_snapshot.py` beside it.
+
+```json
+{
+  "mcpServers": {
+    "hypertape": {
+      "command": "python3",
+      "args": ["/absolute/path/to/hypertape/hypertape_mcp.py"]
+    }
+  }
+}
+```
+
+For [Claude Code](https://code.claude.com/docs/en/mcp), run this from the checkout.
+
+```bash
+claude mcp add --transport stdio hypertape -- python3 "$PWD/hypertape_mcp.py"
+```
+
+In [VS Code](https://code.visualstudio.com/docs/agent-customization/mcp-servers), add a local **stdio** server named `hypertape` using either command and its arguments above.
+
+For terminal use, `python3 -m pip install .` in a virtual environment installs `hypertape-mcp` and `hypertape-cli`. Run the offline suite with `python3 -m unittest discover -s tests`.
+
+[MIT License](LICENSE) · [Live web scanner](https://ivaneremeev00.github.io/hypertape/#scanner) · [@HyperTapeHLBot](https://t.me/HyperTapeHLBot) · [@HyperTapeHL](https://t.me/HyperTapeHL)
 
 ---
 
