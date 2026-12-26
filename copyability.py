@@ -38,7 +38,7 @@ def estimate_hold(fills: list[dict]) -> float | None:
 
 
 def classify(count: int, rate: float, hold: float | None) -> tuple[str, int, str]:
-    # Keep thresholds and scores in sync with copyabilityBadge in docs/index.html.
+    # Keep thresholds and scores in sync with analyzeFills in docs/assets/hypertape.js.
     if count < 3:
         return "INSUFFICIENT_DATA", 0, "Fewer than three fills are available to judge real-time copyability."
     # Cadence determines the score within each tier. Fast exits take priority.

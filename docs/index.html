@@ -3,22 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b0f17">
-  <meta name="description" content="Check Hyperliquid copyability and open positions with a free wallet scanner. Track whale trades in Telegram or connect to six read-only MCP tools.">
+  <meta name="theme-color" content="#faf9f6">
+  <title>Hyperliquid copy trading bot, open source and self-hosted | HyperTape</title>
+  <meta name="description" content="Pick from a live leaderboard of copyable Hyperliquid wallets and mirror them with an open-source bot on your own computer. It cannot withdraw funds. 0.03% fee.">
   <link rel="canonical" href="https://hypertape.tgharbor.fyi/">
   <link rel="icon" type="image/png" href="/assets/avatar.png">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="HyperTape">
-  <meta property="og:title" content="HyperTape — Hyperliquid Smart Money &amp; Liquidation Radar">
-  <meta property="og:description" content="Live Hyperliquid whale alerts, 70+ PnL-scored smart-money wallets, liquidation magnets, zero-key MCP server and live browser scanner.">
+  <meta property="og:title" content="Copy Hyperliquid wallets without giving up your keys">
+  <meta property="og:description" content="A free leaderboard of wallets slow enough to follow, and an open-source copy bot that runs on your computer and cannot withdraw.">
   <meta property="og:url" content="https://hypertape.tgharbor.fyi/">
   <meta property="og:image" content="https://hypertape.tgharbor.fyi/og.png">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="HyperTape — Hyperliquid Smart Money &amp; Liquidation Radar">
-  <meta name="twitter:description" content="Live Hyperliquid whale alerts, smart-money positioning heatmaps &amp; liquidation radar in Telegram.">
+  <meta name="twitter:title" content="Copy Hyperliquid wallets without giving up your keys">
+  <meta name="twitter:description" content="A free leaderboard of wallets slow enough to follow, and an open-source copy bot that runs on your computer.">
   <meta name="twitter:image" content="https://hypertape.tgharbor.fyi/og.png">
-  <title>HyperTape — Hyperliquid whale tracker, Telegram alerts &amp; MCP</title>
   <link rel="describedby" href="https://hypertape.tgharbor.fyi/llms.txt">
+  <link rel="stylesheet" href="/assets/site.css?v=1.3.1">
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -28,17 +29,14 @@
           "name": "HyperTape",
           "url": "https://hypertape.tgharbor.fyi/",
           "applicationCategory": "FinanceApplication",
-          "operatingSystem": "Web",
-          "description": "Hyperliquid whale tracker with a wallet scanner, a copy trading filter, Telegram alerts and a read-only MCP server.",
-          "keywords": [
-            "Hyperliquid whale tracker",
-            "Hyperliquid copy trading filter",
-            "Hyperliquid MCP server",
-            "Hyperliquid copyability"
-          ],
+          "operatingSystem": "Web, Linux, macOS",
+          "description": "Free leaderboard of copyable Hyperliquid wallets, wallet scanner, JSON feed, Telegram alerts and MCP server, with an open-source self-hosted copy-trading bot.",
+          "keywords": ["Hyperliquid copy trading bot", "Hyperliquid whale tracker", "Hyperliquid copyability", "Hyperliquid MCP server"],
+          "sameAs": ["https://github.com/ivanEremeev00/hypertape", "https://t.me/HyperTapeHL"],
+          "license": "https://github.com/ivanEremeev00/hypertape/blob/main/LICENSE",
           "offers": {
             "@type": "Offer",
-            "name": "Free scanner and MCP tools",
+            "name": "Leaderboard, scanner, alerts, JSON feed and MCP tools",
             "price": "0",
             "priceCurrency": "USD"
           }
@@ -48,10 +46,26 @@
           "mainEntity": [
             {
               "@type": "Question",
-              "name": "How does the Hyperliquid copy trading filter work?",
+              "name": "Can the copy bot withdraw my funds?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "HyperTape checks the latest 200 fills for trading frequency and median holding time. The Copyability Score flags fast activity and highlights slower swing and position traders. It measures time to react, without predicting returns."
+                "text": "No. It signs with a Hyperliquid agent key, which can place and cancel orders but cannot withdraw. It can still lose money by trading, so set limits you can afford. The bot refuses to start with a main wallet key."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "What does HyperTape cost?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "The leaderboard, scanner, Telegram alerts, JSON feed and MCP tools are free. The copy bot adds a 0.03% builder fee to each live fill, on top of Hyperliquid's fee. Dry-run costs nothing."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How does HyperTape decide which wallets are copyable?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "The leaderboard looks at how often a wallet trades, how long it holds and how much it turns over, and leaves out wallets that move too fast to follow. The badge measures time to react. It does not predict returns."
               }
             },
             {
@@ -59,7 +73,7 @@
               "name": "Do I need an API key for the Hyperliquid MCP server?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "No. Connect to https://hypertape.tgharbor.fyi/mcp over Streamable HTTP or run locally over stdio. All six tools read public data without a wallet connection."
+                "text": "No. Connect to https://hypertape.tgharbor.fyi/mcp over Streamable HTTP or run it locally over stdio. All six tools read public data without a wallet connection."
               }
             }
           ]
@@ -68,681 +82,688 @@
     }
   </script>
   <style>
-    :root {
-      color-scheme: dark;
-      --canvas: #0b0f17;
-      --panel: #131a26;
-      --line: #273243;
-      --muted: #a4b2c7;
-      --green: #00e599;
-      --red: #ff607b;
-      --white: #f3f6fb;
+    .hero { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 96px; padding-top: 88px }
+    .hero .lede { font-size: 19px; line-height: 1.6; max-width: 34rem; margin-top: 28px }
+    .hero .actions { margin-top: 32px }
+    .hero .aside { margin-top: 26px; font-size: 15px }
+    .receipt { border-top: 1px solid var(--ink); padding-top: 14px; align-self: start; min-width: 0 }
+    .receipt .head { font-size: 14px }
+    .receipt .head p { font-weight: 600; color: var(--ink) }
+    .receipt .rows { margin-top: 4px }
+    .receipt .mono { font-size: 13px; overflow-wrap: anywhere }
+
+    .two > div > .card + .card, #go-live, #feed-status { margin-top: 18px }
+    #feed-status { font-size: 15px }
+    .balance { display: flex; gap: 3px; height: 8px; margin: 14px 0 12px }
+    .balance span { min-width: 3px; border-radius: 4px; background: #5a8a4e }
+    .balance span + span { background: #b8574d }
+    .coins { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-top: 12px; font-size: 15px; color: var(--muted) }
+    .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 32px 0 10px }
+    .filters p { font-size: 15px; margin-left: 6px }
+    .board .addr { background: none; border: 0; padding: 6px 0; color: var(--ink); font: 14.5px/1.3 var(--mono); cursor: pointer; text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 4px }
+    .board .addr:hover { color: var(--accent) }
+    .board td:first-child { color: var(--muted); width: 52px }
+    .board td:last-child, .board th:last-child { text-align: right }
+    .board tr.chosen td { background: var(--good-soft) }
+    .board td { height: 56px; padding-block: 6px }
+    .board .chip { min-width: 88px }
+    .board-foot { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; margin-top: 18px }
+    .note { font-size: 15px; max-width: 78ch }
+    .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; margin-top: 32px; align-items: start }
+    .tape { list-style: none; padding: 0; margin-top: 10px }
+    .tape li { display: grid; grid-template-columns: 1fr auto; gap: 2px 14px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 15px }
+    .tape li > :nth-child(even) { text-align: right }
+    .tape .addr { background: none; border: 0; padding: 4px 0; color: var(--muted); font: 14px/1.3 var(--mono); cursor: pointer; text-decoration: underline; text-underline-offset: 4px }
+
+    .builder { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 18px; margin-top: 32px; align-items: start }
+    .chosen-list { list-style: none; padding: 0; margin: 12px 0 16px }
+    .chosen-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); color: var(--ink) }
+    .chosen-list p { flex-basis: 100%; font-size: 14px }
+    .chosen-list .pill { margin-right: auto }
+    .chosen-list button { border: 0; background: none; color: var(--muted); font: 14px/1 var(--sans); text-decoration: underline; padding: 9px 0; cursor: pointer }
+    .limits { display: grid; gap: 12px; margin-top: 14px }
+    .limits label { display: grid; grid-template-columns: minmax(0, 1fr) 118px; gap: 14px; align-items: center; font-size: 15px; color: var(--ink) }
+    .limits small { display: block; font-size: 14px; color: var(--muted) }
+    .limits input { width: 100%; text-align: right }
+    .builder h3 + p { margin-top: 6px; font-size: 15px }
+    .builder .split { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 20px }
+    .builder pre { margin-top: 12px }
+    #limit-note { margin-top: 14px; font-size: 15px }
+    .builder .actions { margin-top: 20px }
+
+    .scan-form { display: flex; flex-wrap: wrap; gap: 10px; margin: 26px 0 14px }
+    .scan-form input { flex: 1 1 340px; min-width: 0 }
+    .examples { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 15px; color: var(--muted); margin-bottom: 18px }
+    .result > * + *, #scan-out > * + * { margin-top: 16px }
+    .prices { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 32px }
+    .prices .cost { font: 400 40px/1.2 var(--serif); color: var(--ink); margin-top: 6px }
+    .prices ul { padding-left: 20px; margin-top: 14px }
+    .prices li { padding-block: 3px }
+    .prices p + p { margin-top: 10px }
+    .guides { margin-top: 26px; border-top: 1px solid var(--line) }
+    .guides a { display: block; padding: 20px 0; border-bottom: 1px solid var(--line); text-decoration: none; color: var(--ink) }
+    .guides a:hover h3 { text-decoration: underline; text-underline-offset: 4px }
+    .guides p { margin-top: 4px; font-size: 16px }
+    .faq { margin-top: 24px; border-top: 1px solid var(--line) }
+    #mcp .card h3 + p { margin: 4px 0 14px; font-size: 15px }
+    #mcp .head { margin: 18px 0 10px }
+    #mcp ul { padding-left: 18px; margin-top: 14px; font-size: 14px }
+    .links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 18px; font-size: 15px }
+
+    @media (max-width: 960px) {
+      .hero, .two, .builder, .prices { grid-template-columns: minmax(0, 1fr) }
+      .hero { gap: 56px; padding-top: 48px }
     }
-    * { box-sizing: border-box }
-    body {
-      margin: 0;
-      background: var(--canvas);
-      color: var(--white);
-      font: 16px/1.55 Arial, "Liberation Sans", sans-serif;
-      -webkit-font-smoothing: antialiased;
-    }
-    h1, h2, h3, p, figure { margin: 0 }
-    h1, h2, h3 { line-height: 1.08; letter-spacing: -.045em }
-    p { color: var(--muted) }
-    a { color: inherit; text-decoration: none }
-    a:hover { color: var(--green) }
-    a:focus-visible { outline: 3px solid white; outline-offset: 5px }
-    svg { display: block; flex-shrink: 0 }
-    .wrap { width: min(1152px, 90%); margin: auto }
-    header, footer { font-size: 15px; color: var(--muted) }
-    header { border-bottom: 1px solid var(--line) }
-    nav, .brand, .actions, footer .wrap, .button, .chart-title, .legend, .terms {
-      display: flex; align-items: center;
-    }
-    nav, footer .wrap { gap: 32px; min-height: 82px }
-    .brand {
-      margin-right: auto; gap: 11px; color: var(--white);
-      font-size: 24px; font-weight: 750; letter-spacing: -.05em;
-    }
-    .button {
-      display: inline-flex; justify-content: center; gap: 10px;
-      min-height: 52px; padding: 0 23px; border: 1px solid #394658;
-      border-radius: 9px; color: var(--white); font-weight: 700;
-      transition: background .16s, border-color .16s;
-    }
-    .button:hover { background: #192431; color: white; border-color: var(--muted) }
-    .button.primary { color: #042419; background: var(--green); border-color: transparent }
-    .button.primary:hover { background: #51f5bd }
-    nav .button { padding: 0 17px; min-height: 40px }
-    .hero {
-      position: relative; isolation: isolate;
-      background: radial-gradient(ellipse 42% 60% at 73% 50%, #07413666, transparent);
-    }
-    .hero::before {
-      position: absolute; z-index: -1; content: ""; inset: 0;
-      background-image: linear-gradient(#7acdbc11 1px, transparent 1px),
-                        linear-gradient(90deg, #7acdbc11 1px, transparent 1px);
-      background-size: 56px 56px;
-      mask-image: radial-gradient(ellipse 48% 64% at 73% 50%, black 15%, transparent);
-    }
-    .hero .wrap {
-      display: grid; grid-template-columns: 1.08fr 1fr; align-items: center;
-      gap: 6%; padding-block: clamp(68px, 7.5vw, 116px);
-    }
-    .eyebrow, .sample, th, .axis, .command {
-      font: bold 12px/1.4 "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-      text-transform: uppercase; letter-spacing: .095em;
-    }
-    .eyebrow { color: var(--green); display: flex; align-items: center; gap: 11px }
-    .eyebrow::before { content: ""; width: 25px; height: 2px; background: var(--green) }
-    h1 { margin: 22px 0; font-size: clamp(48px, 5.4vw, 70px); letter-spacing: -.061em }
-    .up, h1 span { color: var(--green) }
-    .down { color: var(--red) }
-    .intro { font-size: 19px; max-width: 470px }
-    .actions { margin: 32px 0 15px; gap: 14px; flex-wrap: wrap }
-    .note { font-size: 14px }
-    .chart {
-      padding: clamp(18px, 2.2vw, 30px); border: 1px solid #324254; border-radius: 20px;
-      background: linear-gradient(145deg, #16212e, #101722 68%); box-shadow: 0 24px 65px #0205086b;
-      font-variant-numeric: tabular-nums;
-    }
-    .chart-title { justify-content: space-between; gap: 10px }
-    .chart h2 { font-size: 23px; letter-spacing: -.035em }
-    .sample, .axis, th { font-size: 11px; letter-spacing: .06em; color: var(--muted) }
-    .sample { padding: 4px 8px; border: 1px solid #354254; border-radius: 5px }
-    .legend { gap: 22px; margin: 18px 0 22px; font-size: 14px; font-weight: bold }
-    .legend span::before {
-      content: ""; display: inline-block; vertical-align: 2px;
-      width: 7px; height: 7px; background: currentColor; border-radius: 50%; margin-right: 7px;
-    }
-    .plot { width: 100%; height: auto; overflow: visible }
-    .axis { display: flex; justify-content: space-between; margin-block: 9px 22px; font-weight: normal }
-    table { border-collapse: collapse; width: 100%; text-align: right; font-size: 15px }
-    th, td { padding: 9px 0 0 }
-    th { padding-block: 13px 3px; border-top: 1px solid var(--line) }
-    tr > :first-child { text-align: left; font-weight: bold }
-    td span {
-      display: inline-block; padding: 2px 6px; min-width: 80px; border-radius: 5px;
-      font-size: 13px; font-weight: bold; text-align: center; background: #0d332e;
-    }
-    .down span { background: #381f2c }
-    .features, .plans { display: grid; grid-template-columns: repeat(3, 1fr) }
-    .features { gap: 5%; border-block: 1px solid var(--line); padding-block: 54px }
-    .features article { display: flex; flex-direction: column }
-    .features article p { flex: 1 }
-    .features svg { color: var(--green); margin-bottom: 22px; width: 31px; height: 31px }
-    h3 { font-size: 23px; margin-bottom: 12px; letter-spacing: -.033em }
-    .command { display: inline-block; margin-top: 18px; color: var(--green); text-transform: none; font-size: 14px }
-    #pricing { padding-block: clamp(60px, 7vw, 100px) }
-    #scanner { padding-block: clamp(56px, 6.5vw, 88px); border-bottom: 1px solid var(--line) }
-    #scanner h2 { font-size: clamp(32px, 3.4vw, 44px); margin-block: 14px 10px }
-    .scan-form { display: flex; gap: 12px; margin: 24px 0 14px; flex-wrap: wrap }
-    .scan-form input {
-      flex: 1 1 320px; min-height: 48px; padding: 0 16px; border-radius: 9px;
-      border: 1px solid #394658; background: var(--panel); color: var(--white);
-      font: 15px/1.4 "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-    }
-    .scan-form input:focus { outline: 2px solid var(--green); border-color: var(--green) }
-    .scan-form button { cursor: pointer; font-family: inherit; font-size: 15px }
-    .scan-form button:not(.primary, :hover) { background: var(--panel) }
-    .scan-presets { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 20px; font-size: 13px; color: var(--muted) }
-    .scan-presets .chip { border-radius: 999px; padding: 8px 14px }
-    .chip {
-      padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line);
-      background: var(--panel); color: var(--white); font-size: 12px; cursor: pointer;
-      font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-    }
-    .chip:hover { border-color: var(--green); color: var(--green) }
-    .scan-out {
-      padding: 22px; border: 1px solid var(--line); border-radius: 15px;
-      background: var(--panel); font-variant-numeric: tabular-nums;
-    }
-    .scan-summary { display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 14px; font-size: 14px }
-    .scan-summary strong { color: var(--white) }
-    .scan-cta { margin-top: 16px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--line); font-size: 14px }
-    .scan-table { overflow-x: auto }
-    .scan-table :is(td, th) { white-space: nowrap; padding-right: 16px }
-    .scan-table :is(td, th):last-child { padding-right: 0 }
-    .scan-cta .button { padding: 10px 16px; text-align: center; min-height: 42px }
-    .copyability {
-      display: flex; flex-wrap: wrap; align-items: center; gap: 18px 32px;
-      padding: 18px; margin-bottom: 20px; background: var(--canvas); border-radius: 10px;
-    }
-    .copyability > div { display: grid; gap: 3px }
-    .copyability small { color: var(--muted); font-size: 13px }
-    .copyability .score { font-size: 32px; line-height: 1 }
-    .tier {
-      font: bold 13px/1.5 monospace; letter-spacing: .05em; border-radius: 6px;
-      border: 1px solid currentColor; padding: 5px 10px; margin-right: auto;
-    }
-    .caution { color: #ffcc60 }
-    #mcp {
-      margin-top: clamp(44px, 5vw, 72px); padding: clamp(20px, 3.6vw, 46px);
-      border: 1px solid #28504b; border-radius: 15px;
-      background: linear-gradient(115deg, #102d2b, var(--panel) 70%);
-    }
-    #mcp h2 { font-size: clamp(28px, 3vw, 38px); margin-block: 14px 10px; text-wrap: balance }
-    .connections { display: grid; grid-template-columns: 1fr 1fr; gap: 4%; margin: 32px 0 }
-    .connections article { min-width: 0 }
-    .connections p { font-size: 14px }
-    .snippet, .config-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px }
-    .snippet, #remote-config {
-      padding: 14px; border-radius: 9px; background: var(--canvas); margin: 12px 0 0;
-      font: 13px/1.55 Consolas, monospace; overflow-wrap: anywhere; white-space: pre-wrap;
-    }
-    .snippet code { flex: 1 1 200px; min-width: 0; user-select: all }
-    .config-bar { justify-content: space-between; margin-top: 20px }
-    #mcp .chip { font: bold 13px/1.4 Arial, sans-serif; padding: 7px 12px }
-    #mcp select { background: var(--canvas); color: var(--white); border: 1px solid #394658; padding: 6px; border-radius: 6px }
-    #mcp .tools { margin: 18px 0 0; display: grid; gap: 7px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere }
-    #mcp .tools li { padding-block: 0 }
-    #mcp a { font-size: 14px; font-weight: bold; color: var(--green) }
-    #mcp a:hover { text-decoration: underline }
-    .mcp-links { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: baseline; margin-bottom: 20px; overflow-wrap: anywhere }
-    #mcp details { border-top: 1px solid var(--line); padding-block: 10px; font-size: 14px }
-    #mcp summary { cursor: pointer }
-    #mcp details p { margin-top: 8px; overflow-wrap: anywhere }
-    #pricing h2 { font-size: clamp(36px, 3.8vw, 50px); margin-block: 15px }
-    .plans { gap: 18px; margin: 36px 0 22px }
-    .plans article {
-      display: flex; flex-direction: column; padding: 28px;
-      background: var(--panel); border: 1px solid var(--line); border-radius: 15px;
-    }
-    .plans .pro { border-color: var(--green); background: linear-gradient(155deg, #0d2927, var(--panel) 70%) }
-    .cost { font-size: 36px; line-height: 1.4; font-weight: 700; letter-spacing: -.045em; color: var(--white) }
-    .cost small { font-size: 15px; font-weight: 400; letter-spacing: 0; color: var(--muted) }
-    .star { color: #ffcc60; font-size: .75em; vertical-align: 2px }
-    ul { list-style: none; padding: 0; margin: 18px 0 26px; color: #c4cfdf }
-    li { padding: 5px 0 5px 22px; position: relative }
-    li::before { content: "✓"; position: absolute; left: 0; color: var(--green) }
-    .plans .button { margin-top: auto; min-height: 46px }
-    .terms { justify-content: center; text-align: center; font-size: 15px }
-    .terms strong { color: var(--white) }
-    footer { border-top: 1px solid var(--line); padding-block: 24px }
-    footer .wrap { min-height: 44px; flex-wrap: wrap }
-    footer .brand { font-size: 20px }
-    footer p.wrap { font-size: 13px; margin-top: 14px; min-height: auto }
-    @media (max-width: 1050px) {
-      .hero .wrap { gap: 4% }
-      .actions { gap: 10px }
-      .button { padding-inline: 16px; font-size: 15px }
-      .plans article { padding: 22px }
-      .intro { font-size: 18px }
-    }
-    @media (max-width: 880px) {
-      .wrap { width: min(620px, 90%) }
-      .connections { grid-template-columns: 1fr; gap: 30px }
-      nav [href="#mcp"] { display: none }
-      .hero .wrap, .features, .plans { grid-template-columns: 1fr; gap: 32px }
-      .hero .wrap { padding-block: 56px }
-      .hero::before { mask-image: linear-gradient(transparent 25%, black 80%, transparent) }
-      .hero { background: radial-gradient(ellipse 75% 40% at 50% 73%, #07413666, transparent) }
-      .chart { padding: 26px }
-      .intro { max-width: none }
-      h1 { font-size: clamp(40px, 8.6vw, 60px) }
-      nav, footer .wrap { gap: 20px }
-      nav { min-height: 70px }
-      .features { padding-block: 40px }
-      .features article { padding-left: 52px; position: relative }
-      .features svg { position: absolute; left: 0; top: 0 }
-      .command { margin-top: 8px }
-      .plans { gap: 14px }
-      .plans article { padding: 24px }
-    }
-    @media (max-width: 590px) {
-      .scan-out { padding: 14px }
-      .scan-form input { min-width: 0 }
-      .scan-form button { flex: 1; padding-inline: 8px }
-      .scan-presets span { flex-basis: 100% }
-      .scan-presets .chip { min-height: 40px }
-      .scan-summary { gap: 6px 16px }
-      .copyability { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 12px }
-      .tier { font-size: 11px; padding: 4px 6px; text-align: center }
-      #remote-config, .snippet { font-size: 12px; padding: 10px }
-      .brand { font-size: 21px; gap: 8px }
-      .brand svg { width: 28px }
-      nav > a:not(.brand, .button, [href="#pricing"]) { display: none }
-      nav { gap: 14px; font-size: 14px }
-      nav .button { padding-inline: 12px; min-height: 36px; font-size: 14px }
-      h1 { margin-block: 18px }
-      .intro { font-size: 17px }
-      .actions { margin-top: 24px }
-      .actions .platform { display: none }
-      .actions .button { flex: 1 1 170px; padding-inline: 10px; min-height: 48px }
-      .note { font-size: 13px }
-      .chart { padding: 18px; border-radius: 14px }
-      .chart h2 { font-size: 19px }
-      .sample { font-size: 10px }
-      .axis, th { font-size: 10px }
-      .axis { margin-bottom: 16px }
-      .legend { gap: 14px; font-size: 13px }
-      table { font-size: 14px }
-      footer .brand { flex-basis: 100% }
-      footer .wrap { gap: 10px 24px }
-    }
-    @media (max-width: 380px) {
-      nav a[href="#pricing"] { display: none }
-      h1 { font-size: 10.1vw }
-      .legend { font-size: 12px; gap: 9px }
-      .chart h2 { font-size: 17px }
-      .chart { padding: 15px }
+    @media (max-width: 760px) {
+      .board thead { display: none }
+      .board, .board tbody { display: block }
+      .board tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; padding: 16px 0; border-bottom: 1px solid var(--line) }
+      .board tr.chosen { background: var(--good-soft); margin-inline: -10px; padding-inline: 10px }
+      .board td, .board td:first-child { display: block; padding: 0; border: 0; height: auto; width: auto; text-align: left }
+      .board td:first-child { display: none }
+      .board td:nth-child(2) { grid-column: span 2; order: -3 }
+      .board td:last-child { order: -2; text-align: right }
+      .board td[data-label]::before { content: attr(data-label); display: block; font-size: 13px; color: var(--muted) }
+      .board td.empty { grid-column: 1 / -1 }
+      .filters p { flex-basis: 100%; margin-left: 0 }
+      .hero .lede { font-size: 18px }
+      .scan-form .button { flex: 1 1 130px; padding-inline: 10px }
     }
   </style>
 </head>
 <body id="top">
   <header>
-    <nav class="wrap" aria-label="Main navigation">
+    <nav class="wrap nav" aria-label="Main">
+      <ul>
+        <li><a href="#leaderboard">Leaderboard</a></li>
+        <li><a href="#copy-bot">Copy bot</a></li>
+        <li><a href="#verify">Verify</a></li>
+        <li><a href="/guides/">Guides</a></li>
+        <li><a href="https://github.com/ivanEremeev00/hypertape">GitHub</a></li>
+      </ul>
       <a class="brand" href="#top">
-        <svg width="34" height="32" viewBox="0 0 45 40" aria-hidden="true">
-          <path id="mark" fill="#00e599" d="M0 40h9l4.5-18h-9zM13 40h9l7.5-30h-9zM26 40h9l10-40h-9z"/>
-        </svg>HyperTape
+        <svg width="28" height="25" viewBox="0 0 45 40" aria-hidden="true"><path id="mark" fill="#0e7a56" d="M0 40h9l4.5-18h-9zM13 40h9l7.5-30h-9zM26 40h9l10-40h-9z"/></svg>HyperTape
       </a>
-      <a href="#features">Features</a>
-      <a href="#scanner">Live scanner</a>
-      <a href="#mcp">MCP</a>
-      <a href="#pricing">Pricing</a>
-      <a href="https://t.me/HyperTapeHL">Public channel ↗</a>
-      <a class="button" href="https://t.me/HyperTapeHLBot">Open bot ↗</a>
+      <a class="button primary" href="/connect.html">Connect wallet</a>
     </nav>
   </header>
 
   <main>
-    <section class="hero" aria-labelledby="headline">
-      <div class="wrap">
-        <div>
-          <p class="eyebrow">Hyperliquid · Perpetuals</p>
-          <h1 id="headline">Track the whales<br>on <span>Hyperliquid.</span></h1>
-          <p class="intro">See when top wallets open, flip or close a position. Get alerts in Telegram when a trade or liquidation risk crosses your threshold.</p>
-          <div class="actions">
-            <a class="button primary" href="https://t.me/HyperTapeHLBot">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M2 10.7 21 3c1-.4 1.6.1 1.4 1.5l-3.1 15c-.2 1.1-.9 1.3-1.8.7l-6-4.5c-.6-.4-.4-1 .2-1.5l6.5-6.3c.4-.5.2-.8-.4-.4L8 13.8l-5.8-1.9c-.9-.3-1-.9-.2-1.2Z"/>
-              </svg><span>Open <span class="platform">Telegram </span>bot</span>
-            </a>
-            <a class="button" href="https://t.me/HyperTapeHL">Join free channel ↗</a>
-          </div>
-          <p class="note">Start free · Try Pro for 24 hours · No auto-renewal</p>
+    <section class="wrap hero" aria-labelledby="headline">
+      <div>
+        <h1 id="headline">Copy Hyperliquid wallets without giving up your keys.</h1>
+        <p class="lede">Choose from a live leaderboard of wallets slow enough to follow. An open-source bot on your own computer mirrors them, with a key that cannot withdraw.</p>
+        <div class="actions">
+          <a class="button primary" href="#leaderboard">Choose wallets to copy</a>
+          <a href="https://github.com/ivanEremeev00/hypertape">Audit the source on GitHub</a>
         </div>
+        <p class="aside">Only here for the signals? <a href="https://t.me/HyperTapeHL">Join the free channel</a> or <a href="https://t.me/HyperTapeHLBot">set your own alerts</a> in Telegram.</p>
+      </div>
 
-        <figure class="chart" aria-labelledby="pulse">
-          <figcaption class="chart-title">
-            <h2 id="pulse">Smart Money Pulse</h2><span class="sample">Sample</span>
-          </figcaption>
-          <div class="legend"><span class="up">Long $5.25M</span><span class="down">Short $4.96M</span></div>
-          <!-- Historical hl-smart aggregates, sampled every 5 minutes. -->
-          <svg class="plot" viewBox="0 0 432 150" role="img" aria-label="Tracked long and short USD exposure over 12 hours ending December 26, 2026 at 01:55 UTC">
-            <defs>
-              <linearGradient id="long" x2="0" y2="1">
-                <stop stop-color="#00e599" stop-opacity=".16"/><stop offset="1" stop-color="#00e599" stop-opacity="0"/>
-              </linearGradient>
-              <linearGradient id="short" x2="0" y2="1">
-                <stop stop-color="#ff4d6a" stop-opacity=".13"/><stop offset="1" stop-color="#ff4d6a" stop-opacity="0"/>
-              </linearGradient>
-            </defs>
-            <path d="M0 0H432M0 50H432M0 100H432M0 150H432M108 0V150M216 0V150M324 0V150"
-                  fill="none" stroke="#293448" stroke-width=".8" stroke-dasharray="3 4"/>
-            <path id="long-series" d="M0 78 3 78 6 78 9 76 12 76 15 76 18 79 21 79 24 87 27 92 30 90 33 92 36 90 39 91 42 90 45 94 48 95 51 93 54 92 57 94 60 93 63 94 66 96 69 94 72 93 75 92 78 93 81 94 84 92 87 90 90 91 93 91 96 91 99 91 102 91 105 90 108 90 111 87 114 88 117 88 120 89 123 90 126 90 129 90 132 91 135 91 138 92 141 91 144 83 147 82 150 82 153 82 156 82 159 78 162 78 165 78 168 78 171 79 174 58 177 59 180 59 183 59 186 58 189 59 192 60 195 59 198 59 201 60 204 58 207 59 210 59 213 58 216 59 219 59 222 58 225 58 228 61 231 61 234 59 237 60 240 61 243 58 246 58 249 59 252 59 255 58 258 58 261 57 264 58 267 58 270 57 273 52 276 50 279 38 282 30 285 28 288 31 291 28 294 21 297 19 300 21 303 20 306 21 309 18 312 18 315 18 318 17 321 21 324 18 327 18 330 16 333 16 336 15 339 17 342 19 345 19 348 18 351 18 354 17 357 18 360 18 363 19 366 19 369 20 372 22 375 21 378 21 381 21 384 18 387 18 390 18 393 17 396 16 399 16 402 17 405 18 408 18 411 17 414 14 417 15 420 14 423 13 426 15 429 14 432 14" fill="none"/>
-            <path d="M0 78 3 78 6 78 9 76 12 76 15 76 18 79 21 79 24 87 27 92 30 90 33 92 36 90 39 91 42 90 45 94 48 95 51 93 54 92 57 94 60 93 63 94 66 96 69 94 72 93 75 92 78 93 81 94 84 92 87 90 90 91 93 91 96 91 99 91 102 91 105 90 108 90 111 87 114 88 117 88 120 89 123 90 126 90 129 90 132 91 135 91 138 92 141 91 144 83 147 82 150 82 153 82 156 82 159 78 162 78 165 78 168 78 171 79 174 58 177 59 180 59 183 59 186 58 189 59 192 60 195 59 198 59 201 60 204 58 207 59 210 59 213 58 216 59 219 59 222 58 225 58 228 61 231 61 234 59 237 60 240 61 243 58 246 58 249 59 252 59 255 58 258 58 261 57 264 58 267 58 270 57 273 52 276 50 279 38 282 30 285 28 288 31 291 28 294 21 297 19 300 21 303 20 306 21 309 18 312 18 315 18 318 17 321 21 324 18 327 18 330 16 333 16 336 15 339 17 342 19 345 19 348 18 351 18 354 17 357 18 360 18 363 19 366 19 369 20 372 22 375 21 378 21 381 21 384 18 387 18 390 18 393 17 396 16 399 16 402 17 405 18 408 18 411 17 414 14 417 15 420 14 423 13 426 15 429 14 432 14 V150 H0Z" fill="url(#long)"/>
-            <use href="#long-series" stroke="#00e599" stroke-width="2.2" stroke-linejoin="round"/>
-            <circle cx="432" cy="14" r="6" fill="#00e599" opacity=".18"/><circle cx="432" cy="14" r="3" fill="#00e599"/>
-            <path id="short-series" d="M0 138 3 139 6 138 9 137 12 136 15 136 18 139 21 139 24 141 27 144 30 139 33 137 36 135 39 136 42 133 45 135 48 137 51 134 54 132 57 131 60 130 63 128 66 122 69 120 72 119 75 118 78 119 81 120 84 117 87 115 90 116 93 116 96 116 99 116 102 117 105 116 108 116 111 114 114 114 117 114 120 116 123 116 126 116 129 116 132 118 135 117 138 102 141 102 144 102 147 102 150 102 153 101 156 101 159 97 162 98 165 98 168 97 171 98 174 98 177 99 180 99 183 98 186 98 189 99 192 99 195 99 198 105 201 106 204 120 207 121 210 122 213 121 216 122 219 121 222 121 225 121 228 123 231 119 234 97 237 83 240 81 243 81 246 84 249 89 252 91 255 95 258 99 261 100 264 102 267 103 270 103 273 94 276 93 279 88 282 87 285 87 288 90 291 88 294 82 297 80 300 82 303 77 306 78 309 82 312 82 315 82 318 82 321 85 324 82 327 78 330 76 333 76 336 76 339 80 342 82 345 82 348 82 351 82 354 81 357 82 360 82 363 82 366 85 369 86 372 88 375 87 378 83 381 79 384 69 387 70 390 70 393 66 396 63 399 73 402 81 405 82 408 83 411 81 414 78 417 78 420 75 423 72 426 74 429 72 432 73" fill="none"/>
-            <path d="M0 138 3 139 6 138 9 137 12 136 15 136 18 139 21 139 24 141 27 144 30 139 33 137 36 135 39 136 42 133 45 135 48 137 51 134 54 132 57 131 60 130 63 128 66 122 69 120 72 119 75 118 78 119 81 120 84 117 87 115 90 116 93 116 96 116 99 116 102 117 105 116 108 116 111 114 114 114 117 114 120 116 123 116 126 116 129 116 132 118 135 117 138 102 141 102 144 102 147 102 150 102 153 101 156 101 159 97 162 98 165 98 168 97 171 98 174 98 177 99 180 99 183 98 186 98 189 99 192 99 195 99 198 105 201 106 204 120 207 121 210 122 213 121 216 122 219 121 222 121 225 121 228 123 231 119 234 97 237 83 240 81 243 81 246 84 249 89 252 91 255 95 258 99 261 100 264 102 267 103 270 103 273 94 276 93 279 88 282 87 285 87 288 90 291 88 294 82 297 80 300 82 303 77 306 78 309 82 312 82 315 82 318 82 321 85 324 82 327 78 330 76 333 76 336 76 339 80 342 82 345 82 348 82 351 82 354 81 357 82 360 82 363 82 366 85 369 86 372 88 375 87 378 83 381 79 384 69 387 70 390 70 393 66 396 63 399 73 402 81 405 82 408 83 411 81 414 78 417 78 420 75 423 72 426 74 429 72 432 73 V150 H0Z" fill="url(#short)"/>
-            <use href="#short-series" stroke="#ff4d6a" stroke-width="2.2" stroke-linejoin="round"/>
-            <circle cx="432" cy="73" r="6" fill="#ff4d6a" opacity=".18"/><circle cx="432" cy="73" r="3" fill="#ff4d6a"/>
-          </svg>
-          <div class="axis"><span>−12h</span><span>−9h</span><span>−6h</span><span>−3h</span><span>01:55 UTC</span></div>
-          <table aria-label="Three largest net positions by coin in this sample">
-            <thead><tr><th>Market</th><th>Net USD</th><th>1h change</th></tr></thead>
-            <tbody>
-              <tr><td>ZEC</td><td class="up">+$594.61K</td><td class="up"><span>+$2.26K</span></td></tr>
-              <tr><td>HYPE</td><td class="down">−$417.60K</td><td class="down"><span>−$364</span></td></tr>
-              <tr><td>NEAR</td><td class="up">+$268.98K</td><td class="up"><span>+$792</span></td></tr>
-            </tbody>
-          </table>
-        </figure>
+      <div class="receipt" aria-labelledby="receipt-title">
+        <div class="head"><p id="receipt-title">What you can check yourself</p><span class="pill">Live on mainnet</span></div>
+        <ol class="rows">
+          <li>
+            <h3><span id="count-copyable">48</span> copyable wallets, <span id="count-scalp">28</span> left out</h3>
+            <p><span id="count-swing">15</span> swing and <span id="count-intraday">33</span> intraday. The rest trade too fast to follow.</p>
+          </li>
+          <li>
+            <h3>A key that trades but cannot withdraw</h3>
+            <p>The bot refuses to start with a main wallet key. <a href="/guides/audit-hyperliquid-copy-trading-bot.html">Audit it in 60 seconds</a></p>
+          </li>
+          <li>
+            <h3>A real trade, opened and closed</h3>
+            <p>0.0074 ETH on 26 December 2026. The 0.03% fee came to 0.006987 USDC.</p>
+            <p><span class="mono">order 643557724462</span> · <a href="https://app.hyperliquid.xyz/explorer/tx/0xc50a76c8f40dadd6c684044bd7b5f5018f008eae8f00cca868d3221bb30187c1" rel="noopener">See it on-chain</a></p>
+          </li>
+        </ol>
       </div>
     </section>
 
-    <section id="features" class="wrap features" aria-label="HyperTape features">
-      <article>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
-          <path d="M1 12h5l4-9 4 18 4-9h5"/>
-        </svg>
-        <h3>Whale alerts</h3>
-        <p>Catch large trades in your chosen markets. Set a minimum of $25K, $100K, $250K or $500K.</p>
-        <span class="command">/alerts</span>
-      </article>
-      <article>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-          <path d="M21.5 9A10 10 0 1 1 15 2.5M17.7 10A6 6 0 1 1 14 6.3M12 12 21 3"/><circle cx="12" cy="12" r="1.7" fill="currentColor"/>
-        </svg>
-        <h3>Liquidation radar</h3>
-        <p>Check how much long and short exposure could liquidate within 1%, 2%, 5% or 10% of the mark price.</p>
-        <span class="command">/liq BTC</span>
-      </article>
-      <article>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M3 7 17 2v5M3 7h17v4M3 7v12a2 2 0 0 0 2 2h15v-5M22 11h-5a2.5 2.5 0 0 0 0 5h5z"/>
-        </svg>
-        <h3>Wallet tracking</h3>
-        <p>Look up a public wallet, inspect its open positions and follow changes in your own watchlist.</p>
-        <span class="command">/watch 0x…</span>
-      </article>
+    <section id="leaderboard" class="wrap band" aria-labelledby="leaderboard-title">
+      <p class="kicker">Step 1. Choose wallets</p>
+      <h2 id="leaderboard-title">Live leaderboard of copyable wallets</h2>
+      <p>Ranked by 90-day return divided by the worst drawdown. Wallets that scalp or trade like market makers are left out, however good their PnL looks.</p>
+      <p id="feed-status" role="status">Loading the live feed…</p>
+
+      <div id="feed-board" hidden>
+        <div class="filters" role="group" aria-label="Filter wallets by trading style">
+          <button class="chip" type="button" data-style="all" aria-pressed="true">All copyable</button>
+          <button class="chip" type="button" data-style="swing" aria-pressed="false">Swing</button>
+          <button class="chip" type="button" data-style="intraday" aria-pressed="false">Intraday</button>
+          <p id="filtered"></p>
+        </div>
+        <table class="board" aria-label="Copyable wallets ranked by score">
+          <thead><tr><th>Rank</th><th>Wallet</th><th>Style</th><th>90-day PnL</th><th>Max drawdown</th><th>Fills per day</th><th>Median hold</th><th>Open now</th><th>Copy</th></tr></thead>
+          <tbody id="board-rows"></tbody>
+        </table>
+        <div class="board-foot">
+          <button class="button" type="button" id="board-more" hidden></button>
+          <a href="/wallets/">Read a report on each top wallet</a>
+        </div>
+        <p class="note" style="margin-top:16px">Select an address to check it live. Ranks count every tracked wallet, so the ones left out leave gaps. Fills per day and median hold come from a recent sample. “None seen” means it held no fills. Past PnL does not predict returns.</p>
+      </div>
     </section>
 
-    <section id="scanner" class="wrap" aria-labelledby="scanner-title">
-      <p class="eyebrow">Live Hyperliquid API · Read-only</p>
-      <h2 id="scanner-title">Check wallet copyability or explore top markets</h2>
-      <p>See how much time you might have to follow a trade. Your browser reads public Hyperliquid data directly, with no sign-in or wallet connection.</p>
+    <section id="copy-bot" class="wrap band" aria-labelledby="copy-title">
+      <p class="kicker">Step 2. Set up the bot</p>
+      <h2 id="copy-title">Build your setup</h2>
+      <p>Add wallets above and set your limits here. This page builds the commands and the config in your browser. It needs no key, and your settings stay in the browser.</p>
+
+      <div class="builder">
+        <form class="card" id="builder-form" novalidate>
+          <h3>Wallets to copy <span class="num" id="chosen-count"></span></h3>
+          <p id="chosen-empty">None yet. Press “+ Copy” on the leaderboard, or start with the top swing wallets.</p>
+          <ul class="chosen-list" id="chosen-list"></ul>
+          <div class="actions" style="margin-top:14px;gap:10px">
+            <button class="chip" type="button" data-top="3">Top 3 swing</button>
+            <button class="chip" type="button" data-top="5">Top 5 swing</button>
+            <button class="chip" type="button" id="clear-chosen">Clear</button>
+          </div>
+          <div class="split">
+            <h3>Limits</h3>
+            <p>Checked before every order, in dry-run too.</p>
+            <div class="limits">
+              <label><span>Largest order, USD<small><code>max_order_usd</code></small></span><input name="max_order_usd" type="number" inputmode="decimal" min="10" step="any" value="100"></label>
+              <label><span>Per coin, USD<small><code>max_coin_usd</code></small></span><input name="max_coin_usd" type="number" inputmode="decimal" min="10" step="any" value="300"></label>
+              <label><span>All positions, USD<small><code>max_total_usd</code></small></span><input name="max_total_usd" type="number" inputmode="decimal" min="10" step="any" value="500"></label>
+              <label><span>Account leverage<small><code>max_leverage</code></small></span><input name="max_leverage" type="number" inputmode="decimal" min="0.1" max="50" step="any" value="3"></label>
+              <label><span>Loss per day, USD<small><code>max_daily_loss_usd</code></small></span><input name="max_daily_loss_usd" type="number" inputmode="decimal" min="1" step="any" value="50"></label>
+            </div>
+            <p id="limit-note" role="status"></p>
+          </div>
+        </form>
+
+        <div class="card">
+          <div class="head"><h3>Run it in your terminal</h3><button class="chip" type="button" data-copy="quick-start">Copy commands</button></div>
+          <p>Needs <a href="https://docs.astral.sh/uv/">uv</a> on Linux or macOS. The last line starts paper trading on live prices and sends no orders.</p>
+          <pre class="wrapped" id="quick-start" tabindex="0"></pre>
+          <div class="split">
+            <div class="head"><h3>config.toml</h3><button class="chip" type="button" data-copy="config-toml">Copy config</button></div>
+            <p id="config-help"></p>
+            <pre id="config-toml" tabindex="0"></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="go-live">
+        <p class="kicker">Step 3. Go live when you are ready</p>
+        <h3>Approve the bot with your own wallet</h3>
+        <p style="margin-top:6px"><code>init</code> prints a link with your agent address. Open it, compare the address with your terminal, and sign two approvals: the trade-only agent and the 0.03% fee. Then set <code>mode = "live"</code> and add <code>--live</code> to the run command.</p>
+        <div class="actions" style="margin-top:18px">
+          <a class="button primary" href="/connect.html">Open the connect page</a>
+          <a href="https://github.com/ivanEremeev00/hypertape#self-hosted-copy-trading-bot-hypertape-copy">Read the full bot guide</a>
+        </div>
+        <p class="note" style="margin-top:16px">Copy trading can lose money, and a fast market can take more than your daily limit. This is not financial advice.</p>
+      </div>
+    </section>
+
+    <section id="verify" class="wrap band" aria-labelledby="verify-title">
+      <h2 id="verify-title">Check the code before you run it</h2>
+      <p>Fake copy bots are a common way to steal keys. These commands show where this one gets its packages and what it connects to. They take about 30 seconds and need no wallet.</p>
+      <div class="two">
+        <div class="card">
+          <div class="head"><h3>In the cloned folder</h3><button class="chip" type="button" data-copy="verify-commands">Copy commands</button></div>
+          <pre class="wrapped" id="verify-commands" tabindex="0" style="margin-top:14px"># every host the bot can name
+grep -rInoE '(https?|wss?)://[^/" ,]+' src/hypertape_copy
+
+# every host the lockfile downloads from
+grep -oE 'https?://[^/"]+' uv.lock | sort | uniq -c
+
+# hidden code, hosts, imports and the connect page
+python3 scripts/verify_supply_chain.py</pre>
+        </div>
+        <div class="card">
+          <h3>What you should see</h3>
+          <ul style="padding-left:20px;margin-top:12px">
+            <li>Hyperliquid's API and this site's wallet feed, plus one documentation link in a comment</li>
+            <li>Only <code>files.pythonhosted.org</code> and <code>pypi.org</code></li>
+            <li>“All checks passed.”</li>
+          </ul>
+          <p style="margin-top:16px">The same checks and more than 500 tests run in public on every change.</p>
+          <div class="links">
+            <a href="https://github.com/ivanEremeev00/hypertape/blob/main/SECURITY.md">Security policy</a>
+            <a href="https://github.com/ivanEremeev00/hypertape/actions/workflows/ci.yml">CI runs</a>
+            <a href="/guides/audit-hyperliquid-copy-trading-bot.html">Audit checklist</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="scanner" class="wrap band" aria-labelledby="scanner-title">
+      <h2 id="scanner-title">Check any wallet</h2>
+      <p>See how fast it trades and what it holds now. Your browser asks Hyperliquid directly, with no sign-in.</p>
       <form class="scan-form" id="scan-form">
-        <input id="wallet-input" type="text" placeholder="Enter 0x Hyperliquid wallet address…" spellcheck="false" autocomplete="off" aria-label="Hyperliquid wallet address">
-        <button class="button primary" type="submit">Inspect wallet</button>
-        <button class="button" type="button" id="load-markets">Top OI &amp; Funding</button>
+        <input id="wallet-input" type="text" placeholder="0x wallet address" spellcheck="false" autocomplete="off" aria-label="Hyperliquid wallet address">
+        <button class="button primary" type="submit">Check wallet</button>
+        <button class="button" type="button" id="load-markets">Top markets</button>
       </form>
-      <div class="scan-presets" role="group" aria-labelledby="example-label">
+      <div class="examples" role="group" aria-labelledby="example-label">
         <span id="example-label">Try live example wallet</span>
         <button class="chip" type="button" data-addr="0xce508465b243216fcf372d3146fd62e8f7a7b8e2">0xce50…b8e2</button>
         <button class="chip" type="button" data-addr="0xfc667adba8d4837586078f4fdcdc29804337ca06">0xfc66…ca06</button>
       </div>
-      <div class="scan-out" id="scan-out" aria-live="polite">
-        <p>Choose an example to see its live Copyability Score, open positions, unrealized PnL and liquidation distances.</p>
+      <div class="card" id="scan-out" aria-live="polite"><p>The score, win rate and open positions will appear here.</p></div>
+    </section>
+
+    <section id="signals" class="wrap band" aria-labelledby="signals-title">
+      <h2 id="signals-title">Follow the market for free</h2>
+      <p>See what the tracked wallets hold and what they just traded, here, in Telegram or through the JSON feed.</p>
+      <div class="card" id="feed-pulse" style="margin-top:32px" hidden>
+        <div class="head"><h3>Net positions right now</h3><p style="font-size:15px">All tracked wallets, fast ones included</p></div>
+        <div class="balance" id="pulse-bar" aria-hidden="true"><span></span><span></span></div>
+        <div class="head num"><strong class="up" id="pulse-long"></strong><strong class="down" id="pulse-short"></strong></div>
+        <div class="coins" id="pulse-coins"></div>
+      </div>
+      <div class="two" style="margin-top:18px">
+        <div class="card" id="feed-moves" hidden>
+          <h3>Latest moves of copyable wallets</h3>
+          <p style="font-size:15px">$50K and above</p>
+          <ul class="tape" id="moves-rows"></ul>
+        </div>
+        <div>
+          <div class="card">
+            <h3>Telegram alerts</h3>
+            <p style="margin-top:6px">The channel posts large moves by copyable wallets. The Telegram bot sends you alerts by coin and size, and tracks up to 25 wallets of your choice.</p>
+            <div class="actions" style="margin-top:16px">
+              <a class="button" href="https://t.me/HyperTapeHLBot?start=web">Open @HyperTapeHLBot</a>
+              <a href="https://t.me/HyperTapeHL">Join @HyperTapeHL</a>
+            </div>
+          </div>
+          <div class="card">
+            <h3>JSON feed</h3>
+            <p style="margin:6px 0 14px">Public files, refreshed about once a minute. No API key. <code>data_ts</code> tells you how old the market data is.</p>
+            <div class="snippet"><code id="url-wallets">https://hypertape.tgharbor.fyi/feed/wallets.json</code><button class="chip" type="button" data-copy="url-wallets">Copy</button></div>
+            <p style="margin-top:12px;font-size:15px">Also <a href="/feed/pulse.json">pulse.json</a> and <a href="/feed/moves.json">moves.json</a>.</p>
+          </div>
+        </div>
       </div>
     </section>
 
-    <section id="mcp" class="wrap" aria-labelledby="mcp-title">
-      <p class="eyebrow">MCP v1.2.1 · Six read-only tools</p>
-      <h2 id="mcp-title">Connect your AI agent to Hyperliquid</h2>
-      <p>Ask “How long does this wallet hold trades, and what positions are open now?”</p>
-      <div class="connections">
-        <article>
-          <h3>Remote MCP · Zero install</h3>
-          <p>Open Streamable HTTP endpoint · No API key</p>
-          <div class="snippet"><code id="remote-url">https://hypertape.tgharbor.fyi/mcp</code><button class="chip" data-copy="remote-url">Copy URL</button></div>
-          <div class="config-bar">
+    <section id="mcp" class="wrap band" aria-labelledby="mcp-title">
+      <h2 id="mcp-title">Ask your AI agent about Hyperliquid</h2>
+      <p>Six read-only MCP tools for wallets and markets. Try “How long does this wallet hold trades, and what is open now?”</p>
+      <div class="two">
+        <div class="card">
+          <h3>Remote, nothing to install</h3>
+          <p>Streamable HTTP, no API key</p>
+          <div class="snippet"><code id="remote-url">https://hypertape.tgharbor.fyi/mcp</code><button class="chip" type="button" data-copy="remote-url">Copy URL</button></div>
+          <div class="head">
             <label>Config for <select id="client"><option>Claude Code</option><option>Cursor</option><option>Windsurf</option></select></label>
-            <button class="chip" data-copy="remote-config">Copy config</button>
+            <button class="chip" type="button" data-copy="remote-config">Copy config</button>
           </div>
-          <pre id="remote-config"></pre>
-        </article>
-        <article>
-          <h3>Local MCP · stdio</h3>
-          <p>Run with uvx · Python 3.10+ · Standard library only</p>
-          <div class="snippet"><code id="local-command">uvx --from git+https://github.com/ivanEremeev00/hypertape hypertape-mcp</code><button class="chip" data-copy="local-command">Copy command</button></div>
-          <ul class="tools" aria-label="Tools available on both transports">
-            <li><code class="up">hyperliquid_wallet_copyability</code></li>
+          <pre class="wrapped" id="remote-config"></pre>
+        </div>
+        <div class="card">
+          <h3>Local, over stdio</h3>
+          <p>Python 3.10 or newer, standard library only</p>
+          <div class="snippet"><code id="local-command">uvx --from git+https://github.com/ivanEremeev00/hypertape hypertape-mcp</code><button class="chip" type="button" data-copy="local-command">Copy command</button></div>
+          <ul aria-label="Tools">
+            <li><code>hyperliquid_wallet_copyability</code></li>
             <li><code>hyperliquid_wallet_positions</code></li>
             <li><code>hyperliquid_wallet_fills</code></li>
             <li><code>hyperliquid_top_markets</code></li>
             <li><code>hyperliquid_funding_extremes</code></li>
             <li><code>hyperliquid_mid_prices</code></li>
           </ul>
-        </article>
+        </div>
       </div>
-      <div class="mcp-links">
-        <a href="https://github.com/ivanEremeev00/hypertape#mcp-server-for-ai-agents-claude-cursor-windsurf-vs-code">Setup guide &amp; tool reference ↗</a>
-        <a href="https://registry.modelcontextprotocol.io/?q=io.github.ivanEremeev00%2Fhypertape">Official MCP Registry · <code>io.github.ivanEremeev00/hypertape</code></a>
+      <div class="links">
+        <a href="https://github.com/ivanEremeev00/hypertape#mcp-server-for-ai-agents-claude-cursor-windsurf-vs-code">Setup guide</a>
+        <a href="https://registry.modelcontextprotocol.io/?q=io.github.ivanEremeev00%2Fhypertape">Official MCP Registry: <code>io.github.ivanEremeev00/hypertape</code></a>
         <a href="https://hypertape.tgharbor.fyi/llms.txt">llms.txt</a>
       </div>
-      <details>
-        <summary>How does the Hyperliquid copy trading filter work?</summary>
-        <p>HyperTape checks the latest 200 fills for trading frequency and median holding time. The Copyability Score flags fast activity and highlights slower swing and position traders. It measures time to react, without predicting returns.</p>
-      </details>
-      <details>
-        <summary>Do I need an API key for the Hyperliquid MCP server?</summary>
-        <p>No. Connect to https://hypertape.tgharbor.fyi/mcp over Streamable HTTP or run locally over stdio. All six tools read public data without a wallet connection.</p>
-      </details>
     </section>
 
-    <section id="pricing" class="wrap" aria-labelledby="plans">
-      <p class="eyebrow">Pricing</p>
-      <h2 id="plans">Choose your access</h2>
-      <p>Pay once with Telegram Stars. Try Pro free for 24 hours from the bot’s welcome menu.</p>
-      <div class="plans">
-        <article>
-          <h3>Free</h3>
-          <p class="cost">0 <small>Stars</small></p>
-          <ul><li>Market Pulse every four hours</li><li>Public whale alerts</li><li>Liquidation radar</li><li>Wallet summaries</li></ul>
-          <a class="button" href="https://t.me/HyperTapeHLBot">Start for free ↗</a>
-        </article>
-        <article class="pro">
-          <h3 class="up">Pro</h3>
-          <p class="cost"><span class="star" aria-label="Stars">★</span> 1,250 <small>/ 30 days</small></p>
-          <ul><li>Everything in Free</li><li>Personal trade and risk alerts</li><li>Track up to 15 wallets</li><li>Full addresses and wallet reports</li></ul>
-          <a class="button primary" href="https://t.me/HyperTapeHLBot?start=pro">Try Pro free for 24h ↗</a>
-        </article>
-        <article>
-          <h3>Alpha</h3>
-          <p class="cost"><span class="star" aria-label="Stars">★</span> 3,000 <small>/ 30 days</small></p>
-          <ul><li>Everything in Pro</li><li>Track up to 50 wallets</li><li>Forward alerts to a Telegram group or channel you manage</li></ul>
-          <a class="button" href="https://t.me/HyperTapeHLBot?start=pro">Get Alpha ↗</a>
-        </article>
+    <section id="pricing" class="wrap band" aria-labelledby="price-title">
+      <h2 id="price-title">What it costs</h2>
+      <div class="prices">
+        <div class="card">
+          <h3>All information</h3>
+          <p class="cost">Free</p>
+          <ul>
+            <li>Leaderboard and wallet reports</li>
+            <li>Real-time Telegram alerts</li>
+            <li>Wallet scanner</li>
+            <li>JSON feed and MCP tools</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Copy bot, live trading only</h3>
+          <p class="cost">0.03% per fill</p>
+          <p style="margin-top:14px">A $100 order costs $0.03, once when it opens and again when it closes, whether the trade wins or loses. Hyperliquid's own fee comes on top. This is how HyperTape earns money.</p>
+          <p>Your wallet approves the fee on-chain and can set it back to 0% at any time. It is paid to <code>0xA166AB3eA874981B6758D110F7640aDa73974824</code>.</p>
+        </div>
       </div>
-      <p class="terms"><span>Shorter Pro passes cost <strong>150 Stars</strong> for 48 hours or <strong>350 Stars</strong> for 7 days. A single wallet report costs <strong>50 Stars</strong>.</span></p>
+      <div class="faq">
+        <details>
+          <summary>Can the copy bot withdraw my funds?</summary>
+          <p>No. It signs with a Hyperliquid agent key, which can place and cancel orders but cannot withdraw. It can still lose money by trading, so set limits you can afford. The bot refuses to start with a main wallet key.</p>
+        </details>
+        <details>
+          <summary>What does HyperTape cost?</summary>
+          <p>The leaderboard, scanner, Telegram alerts, JSON feed and MCP tools are free. The copy bot adds a 0.03% builder fee to each live fill, on top of Hyperliquid's fee. Dry-run costs nothing.</p>
+        </details>
+        <details>
+          <summary>How does HyperTape decide which wallets are copyable?</summary>
+          <p>The leaderboard looks at how often a wallet trades, how long it holds and how much it turns over, and leaves out wallets that move too fast to follow. The badge measures time to react. It does not predict returns.</p>
+        </details>
+        <details>
+          <summary>Do I need an API key for the Hyperliquid MCP server?</summary>
+          <p>No. Connect to https://hypertape.tgharbor.fyi/mcp over Streamable HTTP or run it locally over stdio. All six tools read public data without a wallet connection.</p>
+        </details>
+      </div>
+    </section>
+
+    <section class="wrap band" aria-labelledby="guides-title">
+      <h2 id="guides-title">Before you copy anyone</h2>
+      <div class="guides">
+        <a href="/guides/why-top-hyperliquid-wallets-cant-be-copied.html"><h3>Why many top Hyperliquid wallets can't be copied</h3><p>What 76 tracked wallets show about fees, delay and leaderboard PnL.</p></a>
+        <a href="/guides/audit-hyperliquid-copy-trading-bot.html"><h3>How to audit a Hyperliquid copy-trading bot in 60 seconds</h3><p>Five checks that work on any bot, ours included.</p></a>
+      </div>
     </section>
   </main>
+
   <footer>
     <div class="wrap">
-      <a class="brand" href="#top">
-        <svg width="27" height="24" viewBox="0 0 45 40" aria-hidden="true"><use href="#mark"/></svg>HyperTape
-      </a>
-      <a href="https://t.me/HyperTapeHLBot">@HyperTapeHLBot ↗</a>
-      <a href="https://t.me/HyperTapeHL">@HyperTapeHL ↗</a>
+      <div class="columns">
+        <div>
+          <a class="brand" href="#top"><svg width="25" height="22" viewBox="0 0 45 40" aria-hidden="true"><use href="#mark"/></svg>HyperTape</a>
+          <p style="margin-top:10px;max-width:34ch">Open-source copy trading and free wallet data for Hyperliquid.</p>
+        </div>
+        <div><h2>Copy trading</h2><ul><li><a href="#leaderboard">Leaderboard</a></li><li><a href="/wallets/">Wallet reports</a></li><li><a href="#copy-bot">Set up the bot</a></li><li><a href="/connect.html">Connect wallet</a></li></ul></div>
+        <div><h2>Trust</h2><ul><li><a href="https://github.com/ivanEremeev00/hypertape">Source on GitHub</a></li><li><a href="https://github.com/ivanEremeev00/hypertape/blob/main/SECURITY.md">Security policy</a></li><li><a href="/guides/">Guides</a></li></ul></div>
+        <div><h2>Free data</h2><ul><li><a href="https://t.me/HyperTapeHL">Telegram channel</a></li><li><a href="https://t.me/HyperTapeHLBot">Telegram bot</a></li><li><a href="/feed/wallets.json">JSON feed</a></li><li><a href="#mcp">MCP server</a></li></ul></div>
+      </div>
+      <p class="small">HyperTape tracks a subset of public Hyperliquid wallets and is not affiliated with Hyperliquid. Data can be delayed. Copy trading can lose money. Nothing here is financial advice.</p>
     </div>
-    <p class="wrap">HyperTape tracks a subset of public Hyperliquid wallets. Data can be delayed. Liquidation estimates can change as positions and margin change.</p>
   </footer>
+
+  <script src="/assets/hypertape.js?v=1.3.1"></script>
   <script>
     (function () {
-      const API = "https://api.hyperliquid.xyz/info";
-      const out = document.getElementById("scan-out");
-      const input = document.getElementById("wallet-input");
-      const form = document.getElementById("scan-form");
-      const mkBtn = document.getElementById("load-markets");
+      "use strict";
+      const { MAX_LEADERS, LIMITS, known, isAddress, shortAddr, fmtUsd, holdTime, el } = HyperTape;
+      const $ = (id) => document.getElementById(id);
+      const BOARD_LIMIT = 10;
+      const feeds = {};
+      const chosen = []; // addresses, in the order they were added
+      const warnings = new Map(); // address: why the bot would not copy it right now, or ""
+      let style = "all", expanded = false;
 
-      const client = document.getElementById("client");
-      const url = document.getElementById("remote-url").textContent;
-      function updateConfig() {
-        const hypertape = client.value === "Windsurf" ? { serverUrl: url }
-          : client.value === "Claude Code" ? { type: "http", url } : { url };
-        document.getElementById("remote-config").textContent = JSON.stringify({ mcpServers: { hypertape } }, null, 2);
+      const signedUsd = (v) => known(v) ? (v > 0 ? "+" : "") + fmtUsd(v) : "—";
+      const tone = (v) => !known(v) || v === 0 ? "" : v > 0 ? "up" : "down";
+      const styleName = (s) => s === "swing" ? "Swing" : "Intraday";
+      const badge = (s) => el("span", "pill " + (s === "swing" ? "" : "intraday"), styleName(s));
+      function age(ts) {
+        const minutes = Math.max(0, Math.floor((Date.now() / 1000 - ts) / 60));
+        return minutes < 1 ? "just now" : minutes < 60 ? minutes + "m ago"
+          : minutes < 1440 ? Math.floor(minutes / 60) + "h ago" : Math.floor(minutes / 1440) + "d ago";
       }
-      client.addEventListener("change", updateConfig);
-      updateConfig();
-      document.querySelectorAll("[data-copy]").forEach((button) => {
-        const label = button.textContent;
-        let timer;
-        button.addEventListener("click", async () => {
-          const target = document.getElementById(button.dataset.copy);
-          try {
-            await navigator.clipboard.writeText(target.textContent);
-            button.textContent = "Copied ✓";
-          } catch {
-            window.getSelection().selectAllChildren(target);
-            button.textContent = "Selected · copy manually";
-          }
-          clearTimeout(timer);
-          timer = setTimeout(() => { button.textContent = label; }, 2200);
-        });
-      });
-
-      let scanId = 0;
-      function escapeText(text) {
-        const span = document.createElement("span");
-        span.textContent = text;
-        return span.innerHTML;
+      function addressButton(addr) {
+        const button = el("button", "addr", shortAddr(addr));
+        button.type = "button";
+        button.title = addr;
+        button.dataset.inspect = addr;
+        button.setAttribute("aria-label", "Check " + addr + " live");
+        return button;
       }
 
-      // Same sample, first-reduction pairing and tier thresholds as copyability.py.
-      function copyabilityBadge(fills) {
-        const recent = fills.slice().sort((a, b) => a.time - b.time).slice(-200);
-        const count = recent.length;
-        const hours = count ? (recent[count - 1].time - recent[0].time) / 3600000 : 0;
-        const rate = count * 24 / Math.max(hours, 1);
-        const opened = new Map(), holds = [];
-        let closed = 0, wins = 0;
-        for (const fill of recent) {
-          const { coin, time } = fill;
-          const pnl = Number(fill.closedPnl);
-          if (!Number.isFinite(pnl) || !Number.isFinite(time)) throw new Error("Invalid fill");
-          if (pnl !== 0) closed++;
-          if (pnl > 0) wins++;
-          const dir = fill.dir.toLowerCase(), flip = dir.includes(" > ");
-          if (flip || dir.startsWith("close") || dir.startsWith("reduce")) {
-            if (opened.has(coin)) holds.push((time - opened.get(coin)) / 60000);
-            opened.delete(coin);
-          }
-          if (flip || dir.startsWith("open") || dir.startsWith("increase")) opened.set(coin, time);
+      // Setup builder
+      function readLimits() {
+        return Object.fromEntries(Object.keys(LIMITS).map((name) => {
+          const text = $("builder-form").elements[name].value.trim();
+          return [name, text === "" ? NaN : Number(text)];
+        }));
+      }
+      function renderBuilder() {
+        const byAddr = new Map((feeds.wallets ? feeds.wallets.wallets : []).map((w) => [w.addr, w]));
+        const values = readLimits(), problem = HyperTape.checkLimits(values), broken = problem && !problem.soft;
+        $("chosen-count").textContent = chosen.length ? "(" + chosen.length + " of " + MAX_LEADERS + ")" : "";
+        $("chosen-empty").hidden = chosen.length > 0;
+        $("clear-chosen").hidden = !chosen.length;
+        $("chosen-list").replaceChildren(...chosen.map((addr) => {
+          const remove = el("button", "", "Remove");
+          remove.type = "button";
+          remove.dataset.remove = addr;
+          remove.setAttribute("aria-label", "Remove " + addr);
+          const row = byAddr.get(addr);
+          const line = el("li", "", el("span", "mono", shortAddr(addr)), row ? badge(row.style) : null, remove);
+          if (warnings.get(addr)) line.append(el("p", "caution", warnings.get(addr)));
+          return line;
+        }));
+        for (const name of Object.keys(LIMITS)) {
+          $("builder-form").elements[name].setAttribute("aria-invalid", String(Boolean(broken) && problem.field === name));
         }
-        holds.sort((a, b) => a - b);
-        const mid = Math.floor(holds.length / 2);
-        const hold = !holds.length ? null : holds.length % 2 ? holds[mid] : (holds[mid - 1] + holds[mid]) / 2;
-        let label, score, tone;
-        if (count < 3) {
-          [label, score, tone] = ["INSUFFICIENT DATA", "—", ""];
-        } else if (rate >= 80 || (hold !== null && hold < 5)) {
-          [label, score, tone] = ["HFT NOISE", Math.max(0, 19 - Math.floor(rate / 10)), "down"];
-        } else if (rate >= 20 || (hold !== null && hold < 30)) {
-          [label, score, tone] = ["SCALPER", 59 - Math.floor(rate / 2), "caution"];
-        } else if (rate < 5 || (hold !== null && hold >= 240)) {
-          [label, score, tone] = ["COPYABLE POSITION", 100 - Math.floor(rate), "up"];
-        } else {
-          [label, score, tone] = ["COPYABLE SWING", 80 - Math.floor(rate), "up"];
-        }
-        const duration = hold === null ? "—" : hold >= 60 ? (hold / 60).toFixed(1) + "h" : hold.toFixed(1) + "m";
-        const winRate = closed ? (wins * 100 / closed).toFixed(1) + "%" : "—";
-        return '<div class="copyability"><div><small>Copyability</small><strong class="score">' + score + '<small>/100</small></strong></div>'
-          + '<strong class="tier ' + tone + '">' + label + '</strong>'
-          + '<div><small>Fills/day</small><strong>' + rate.toFixed(2) + '</strong></div>'
-          + '<div><small>Est. hold</small><strong>' + duration + '</strong></div>'
-          + '<div><small>Win rate</small><strong>' + winRate + '</strong></div>'
-          + '<div><small>Fills analyzed</small><strong>' + count + '</strong></div></div>';
-      }
-
-      function fmtUsd(v) {
-        const sign = v < 0 ? "-" : "";
-        const a = Math.abs(v);
-        if (a >= 1e9) return sign + "$" + (a / 1e9).toFixed(2) + "B";
-        if (a >= 1e6) return sign + "$" + (a / 1e6).toFixed(2) + "M";
-        if (a >= 1e3) return sign + "$" + (a / 1e3).toFixed(1) + "K";
-        return sign + "$" + a.toFixed(2);
-      }
-
-      async function postInfo(body) {
-        const res = await fetch(API, {
-          method: "POST",
-          signal: AbortSignal.timeout(12000),
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
+        $("limit-note").textContent = problem ? problem.text : "";
+        $("limit-note").className = broken ? "down" : "caution";
+        $("quick-start").textContent = HyperTape.quickStart(chosen);
+        document.querySelector('[data-copy="quick-start"]').disabled = !chosen.length;
+        document.querySelector('[data-copy="config-toml"]').disabled = !chosen.length || Boolean(broken);
+        if (!broken) $("config-toml").textContent = HyperTape.configToml(chosen, values);
+        $("config-help").textContent = !chosen.length ? "Add at least one wallet first."
+          : HyperTape.usesDefaults(values) ? "You can skip this. These are the default limits, and init already writes the same settings."
+          : "Before the last command, put these values in ~/.config/hypertape-copy/config.toml. Keep the agent_address line that init wrote.";
+        document.querySelectorAll("[data-toggle]").forEach((button) => {
+          const on = chosen.includes(button.dataset.toggle);
+          button.setAttribute("aria-pressed", String(on));
+          button.textContent = on ? "Selected" : "+ Copy";
+          button.disabled = !on && chosen.length >= MAX_LEADERS;
+          button.closest("tr").classList.toggle("chosen", on);
         });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        return res.json();
+      }
+      // A wallet can rank high and still hold nothing that the bot can scale from.
+      function checkChosen() {
+        for (const addr of chosen.filter((a) => !warnings.has(a))) {
+          warnings.set(addr, "");
+          HyperTape.readAccount(addr).then(({ problem }) => {
+            warnings.set(addr, problem);
+            if (problem) renderBuilder();
+          }, () => warnings.delete(addr));
+        }
+      }
+      function toggle(addr) {
+        const at = chosen.indexOf(addr);
+        if (at >= 0) chosen.splice(at, 1);
+        else if (chosen.length < MAX_LEADERS) chosen.push(addr);
+        renderBuilder();
+        checkChosen();
       }
 
-      async function inspectWallet(addr) {
-        const id = ++scanId;
-        const clean = addr.trim();
-        if (!/^0x[a-fA-F0-9]{40}$/.test(clean)) {
-          out.innerHTML = '<p class="down">Enter a valid 42-character <code>0x…</code> Hyperliquid address.</p>';
+      // Leaderboard
+      function boardRow(w) {
+        const copy = el("button", "chip", "+ Copy");
+        copy.type = "button";
+        copy.dataset.toggle = w.addr;
+        copy.setAttribute("aria-label", "Copy wallet " + w.addr);
+        const row = el("tr", "", el("td", "num", "#" + w.rank), el("td", "", addressButton(w.addr)));
+        for (const [label, value, className] of [
+          ["Style", badge(w.style)],
+          ["90-day PnL", signedUsd(w.pnl_90d), tone(w.pnl_90d)],
+          ["Max drawdown", known(w.max_dd) ? (w.max_dd * 100).toFixed(1) + "%" : "—"],
+          ["Fills per day", !known(w.fills_day) ? "—" : w.fills_day ? w.fills_day.toFixed(1) : "none seen"],
+          ["Median hold", holdTime(w.median_hold_min)],
+          ["Open now", w.open_positions ? String(w.open_positions.length) : "—"],
+        ]) {
+          const cell = el("td", className, value);
+          cell.dataset.label = label;
+          row.append(cell);
+        }
+        row.append(el("td", "", copy));
+        return row;
+      }
+      function renderBoard() {
+        const { wallets, counts } = feeds.wallets;
+        const totals = { all: counts.swing + counts.intraday, swing: counts.swing, intraday: counts.intraday };
+        const names = { all: "All copyable", swing: "Swing", intraday: "Intraday" };
+        $("count-copyable").textContent = totals.all;
+        for (const name of ["swing", "intraday", "scalp"]) $("count-" + name).textContent = counts[name];
+        document.querySelectorAll("[data-style]").forEach((b) => {
+          b.textContent = names[b.dataset.style] + " (" + totals[b.dataset.style] + ")";
+          b.setAttribute("aria-pressed", String(b.dataset.style === style));
+        });
+        $("filtered").textContent = counts.scalp + " fast wallets left out of " + counts.total;
+        const matching = wallets.filter((w) => isAddress(w.addr) && (style === "all" || w.style === style));
+        const rows = matching.slice(0, expanded ? undefined : BOARD_LIMIT).map(boardRow);
+        if (!rows.length) {
+          const cell = el("td", "empty", "No wallets match this filter right now.");
+          cell.colSpan = 9;
+          cell.style.display = "table-cell";
+          rows.push(el("tr", "", cell));
+        }
+        $("board-rows").replaceChildren(...rows);
+        $("board-more").hidden = matching.length <= BOARD_LIMIT;
+        $("board-more").textContent = expanded ? "Show the top " + BOARD_LIMIT : "Show all " + matching.length;
+        $("feed-board").hidden = false;
+        renderBuilder();
+      }
+
+      function renderPulse() {
+        const p = feeds.pulse;
+        $("feed-pulse").hidden = !known(p.long_pct);
+        if (!known(p.long_pct)) return;
+        const [longBar, shortBar] = $("pulse-bar").children;
+        longBar.style.flex = p.long_pct + " 1 0";
+        shortBar.style.flex = p.short_pct + " 1 0";
+        $("pulse-long").textContent = "Long " + fmtUsd(p.long_usd) + " · " + p.long_pct.toFixed(1) + "%";
+        $("pulse-short").textContent = "Short " + fmtUsd(p.short_usd) + " · " + p.short_pct.toFixed(1) + "%";
+        const items = p.top_coins.slice(0, 5).map((c) =>
+          el("span", "", el("strong", "", c.coin), " net ", el("span", tone(c.net_usd), signedUsd(c.net_usd))));
+        if (p.liq_magnets.length) {
+          const magnet = p.liq_magnets[0];
+          items.push(el("span", "", "Most at risk of liquidation within 2%: ", el("strong", "", magnet.coin + " " + fmtUsd(magnet.total_2))));
+        }
+        $("pulse-coins").replaceChildren(...items);
+      }
+      function renderMoves() {
+        const verbs = { open: "Opened", add: "Added to", reduce: "Reduced", close: "Closed", flip: "Flipped to" };
+        const rows = feeds.moves.moves.slice(0, 7).map((m) => {
+          const time = el("time", "", age(m.ts));
+          time.dateTime = new Date(m.ts * 1000).toISOString();
+          return el("li", "", el("strong", "", (verbs[m.kind] || m.kind) + " " + m.coin + " ", el("span", m.side === "long" ? "up" : "down", m.side)),
+            el("strong", "num", fmtUsd(m.notional)), el("span", "", addressButton(m.addr), " ", badge(m.style)), time);
+        });
+        if (!rows.length) rows.push(el("li", "", "No moves of this size yet."));
+        $("moves-rows").replaceChildren(...rows);
+        $("feed-moves").hidden = false;
+      }
+
+      async function loadFeed(name, render) {
+        const data = await HyperTape.getFeed(name), previous = feeds[name];
+        feeds[name] = data;
+        try {
+          // Rebuilding unchanged rows would drop keyboard focus.
+          if (!previous || name === "moves" || JSON.stringify({ ...previous, updated_at: 0 }) !== JSON.stringify({ ...data, updated_at: 0 })) render();
+        } catch (error) {
+          feeds[name] = previous;
+          throw error;
+        }
+      }
+      async function refreshFeeds() {
+        const results = await Promise.allSettled([
+          loadFeed("wallets", renderBoard), loadFeed("pulse", renderPulse), loadFeed("moves", renderMoves),
+        ]);
+        const failed = results.some((r) => r.status === "rejected");
+        const stamps = Object.values(feeds).filter(Boolean).map((f) => f.data_ts).filter(known);
+        const oldest = stamps.length ? Math.min(...stamps) : null;
+        const stale = oldest !== null && Date.now() / 1000 - oldest > 900;
+        let text;
+        if (oldest === null) text = failed ? "The live feed is not available right now. You can still check a wallet below." : "The feed has no market data yet. Try again in a few minutes.";
+        else text = (stale ? "Market data is delayed, last updated " : "Market data updated ") + age(oldest) + (failed ? ". Some of it could not be refreshed." : ".");
+        $("feed-status").className = failed || stale || oldest === null ? "caution" : "";
+        if ($("feed-status").textContent !== text) $("feed-status").textContent = text;
+      }
+
+      // Scanner
+      const out = $("scan-out"), input = $("wallet-input");
+      let scan = 0;
+      async function show(waiting, work, failure) {
+        const id = ++scan;
+        out.replaceChildren(el("p", "", waiting));
+        let nodes;
+        try {
+          nodes = await work();
+        } catch (error) {
+          nodes = [el("p", "down", failure + " (" + (error.message || error) + "). Try again in a moment.")];
+        }
+        if (id === scan) out.replaceChildren(...nodes);
+      }
+      function inspectWallet(text) {
+        const address = text.trim();
+        if (!isAddress(address)) {
+          scan++;
+          out.replaceChildren(el("p", "down", "Enter a public wallet address: 0x followed by 40 letters and digits."));
           return;
         }
-        out.innerHTML = "<p>Checking recent fills and live positions…</p>";
-        try {
-          const [state, mids, badge] = await Promise.all([
-            postInfo({ type: "clearinghouseState", user: clean }),
-            postInfo({ type: "allMids" }),
-            postInfo({ type: "userFills", user: clean }).then(copyabilityBadge)
-              .catch(() => '<p class="copyability">Copyability unavailable. Could not load recent fills.</p>'),
-          ]);
-          if (id !== scanId) return;
-          const m = state.marginSummary || {};
-          const acc = Number(m.accountValue || 0);
-          const ntl = Number(m.totalNtlPos || 0);
-          const rows = (state.assetPositions || [])
-            .map((x) => x.position || {})
-            .filter((p) => Number(p.szi || 0) !== 0)
-            .map((p) => {
-              const szi = Number(p.szi);
-              const entry = Number(p.entryPx || 0);
-              const mark = Number(mids[p.coin] || entry);
-              const notional = Math.abs(szi) * mark;
-              const upnl = Number(p.unrealizedPnl || 0);
-              const liq = p.liquidationPx ? Number(p.liquidationPx) : null;
-              const dist = liq && mark > 0 ? (Math.abs(mark - liq) / mark) * 100 : null;
-              return { coin: p.coin, side: szi > 0 ? "LONG" : "SHORT", notional, entry, mark, upnl, dist };
-            })
-            .sort((a, b) => b.notional - a.notional);
-
-          let html = '<div class="scan-summary"><span>Wallet: <strong>' + clean.slice(0, 8) + "…" + clean.slice(-6) + "</strong></span>"
-            + "<span>Account: <strong>" + fmtUsd(acc) + "</strong></span>"
-            + "<span>Notional: <strong>" + fmtUsd(ntl) + "</strong></span></div>" + badge;
-
-          if (!rows.length) {
-            html += "<p>No open perpetual positions right now.</p>";
-          } else {
-            html += '<div class="scan-table">' + "<table><thead><tr><th>Market</th><th>Side</th><th>Notional</th><th>Entry</th><th>Liq dist</th><th>uPnL</th></tr></thead><tbody>";
-            for (const r of rows.slice(0, 12)) {
-              const sc = r.side === "LONG" ? "up" : "down";
-              const pc = r.upnl >= 0 ? "up" : "down";
-              html += "<tr><td>" + escapeText(r.coin) + '</td><td class="' + sc + '">' + r.side + "</td><td>" + fmtUsd(r.notional)
-                + "</td><td>$" + r.entry.toLocaleString(undefined, { maximumFractionDigits: 4 }) + "</td><td>"
-                + (r.dist !== null ? r.dist.toFixed(1) + "%" : "n/a")
-                + '</td><td class="' + pc + '">' + fmtUsd(r.upnl) + "</td></tr>";
-            }
-            html += "</tbody></table></div>";
-          }
-          html += '<div class="scan-cta"><p>Score reflects trading pace. Win rate counts fills with nonzero closed PnL.</p>'
-            + '<a class="button primary" href="https://t.me/HyperTapeHLBot?start=scanner">Track this wallet in @HyperTapeHLBot (&lt;3s alerts)</a></div>';
-          out.innerHTML = html;
-        } catch (err) {
-          if (id !== scanId) return;
-          out.innerHTML = '<p class="down">Could not load live Hyperliquid data (' + escapeText(err.message || err) + '). Use <code>/wallet</code> inside <a href="https://t.me/HyperTapeHLBot">@HyperTapeHLBot</a>.</p>';
-        }
+        show("Reading " + shortAddr(address) + " from Hyperliquid…", async () => {
+          const node = await HyperTape.inspect(address);
+          const link = el("a", "", "Get alerts for this wallet in Telegram");
+          link.href = "https://t.me/HyperTapeHLBot?start=scanner";
+          return [el("p", "mono", address), node, el("p", "", "The score measures trading pace over the latest 200 fills. ", link)];
+        }, "Hyperliquid did not answer");
       }
-
-      async function loadMarkets() {
-        const id = ++scanId;
-        out.innerHTML = "<p>Fetching live Hyperliquid open interest &amp; funding…</p>";
-        try {
-          const data = await postInfo({ type: "metaAndAssetCtxs" });
-          if (id !== scanId) return;
-          const uni = data[0].universe || [];
-          const ctxs = data[1] || [];
-          const rows = uni.map((u, i) => {
-            const c = ctxs[i] || {};
-            const mark = Number(c.markPx || 0);
-            const oi = Number(c.openInterest || 0) * mark;
-            const vol = Number(c.dayNtlVlm || 0);
-            const apr = Number(c.funding || 0) * 24 * 365 * 100;
-            return { coin: u.name, mark, oi, vol, apr };
+      function loadMarkets() {
+        show("Reading open interest and funding…", async () => {
+          const [meta, contexts] = await HyperTape.postInfo({ type: "metaAndAssetCtxs" });
+          const rows = meta.universe.map((u, i) => {
+            const c = contexts[i] || {}, mark = Number(c.markPx || 0);
+            return { coin: u.name, mark, oi: Number(c.openInterest || 0) * mark, volume: Number(c.dayNtlVlm || 0), apr: Number(c.funding || 0) * 876000 };
           }).sort((a, b) => b.oi - a.oi).slice(0, 10);
-
-          let html = '<div class="scan-table">' + "<table><thead><tr><th>Market</th><th>Mark</th><th>Open Interest</th><th>24h Vol</th><th>Funding APR</th></tr></thead><tbody>";
-          for (const r of rows) {
-            const fc = r.apr >= 0 ? "up" : "down";
-            html += "<tr><td>" + escapeText(r.coin) + "</td><td>$" + r.mark.toLocaleString(undefined, { maximumFractionDigits: 4 })
-              + "</td><td>" + fmtUsd(r.oi) + "</td><td>" + fmtUsd(r.vol)
-              + '</td><td class="' + fc + '"><span>' + (r.apr >= 0 ? "+" : "") + r.apr.toFixed(1) + "%</span></td></tr>";
-          }
-          html += "</tbody></table></div>";
-          html += '<div class="scan-cta"><span>Get live Smart Money Pulse &amp; liquidation clusters every 4 hours.</span>'
-            + '<a class="button primary" style="min-height:40px;padding:0 16px" href="https://t.me/HyperTapeHL">Join @HyperTapeHL ↗</a></div>';
-          out.innerHTML = html;
-        } catch (err) {
-          if (id !== scanId) return;
-          out.innerHTML = '<p class="down">Could not load live market data (' + escapeText(err.message || err) + ").</p>";
-        }
+          return [HyperTape.table(["Market", "Price", "Open interest", "24h volume", "Funding, yearly"], rows.map((r) => [
+            r.coin, "$" + r.mark.toLocaleString("en-US", { maximumFractionDigits: 4 }), fmtUsd(r.oi), fmtUsd(r.volume),
+            [(r.apr > 0 ? "+" : "") + r.apr.toFixed(1) + "%", tone(r.apr)],
+          ]))];
+        }, "Hyperliquid did not answer");
       }
 
-      form.addEventListener("submit", function (e) {
-        e.preventDefault();
-        inspectWallet(input.value);
-      });
-      mkBtn.addEventListener("click", loadMarkets);
-      document.querySelectorAll(".chip[data-addr]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          input.value = btn.getAttribute("data-addr");
+      // Events
+      document.addEventListener("click", (event) => {
+        const button = event.target.closest("button");
+        if (!button) return;
+        if (button.dataset.toggle) toggle(button.dataset.toggle);
+        else if (button.dataset.remove) toggle(button.dataset.remove);
+        else if (button.dataset.style) { style = button.dataset.style; expanded = false; renderBoard(); }
+        else if (button.dataset.top) {
+          const top = (feeds.wallets ? feeds.wallets.wallets : []).filter((w) => w.style === "swing" && isAddress(w.addr)).slice(0, Number(button.dataset.top));
+          chosen.splice(0, chosen.length, ...top.map((w) => w.addr));
+          renderBuilder();
+          checkChosen();
+        } else if (button.dataset.inspect || button.dataset.addr) {
+          input.value = button.dataset.inspect || button.dataset.addr;
           inspectWallet(input.value);
-        });
+          if (button.dataset.inspect) {
+            $("scanner").scrollIntoView();
+            input.focus({ preventScroll: true });
+          }
+        }
       });
+      $("board-more").addEventListener("click", () => { expanded = !expanded; renderBoard(); });
+      $("clear-chosen").addEventListener("click", () => { chosen.length = 0; renderBuilder(); });
+      $("builder-form").addEventListener("input", renderBuilder);
+      $("builder-form").addEventListener("submit", (event) => event.preventDefault());
+      $("scan-form").addEventListener("submit", (event) => { event.preventDefault(); inspectWallet(input.value); });
+      $("load-markets").addEventListener("click", loadMarkets);
+
+      const client = $("client"), url = $("remote-url").textContent;
+      function updateClient() {
+        const hypertape = client.value === "Windsurf" ? { serverUrl: url } : client.value === "Claude Code" ? { type: "http", url } : { url };
+        $("remote-config").textContent = JSON.stringify({ mcpServers: { hypertape } }, null, 2);
+      }
+      client.addEventListener("change", updateClient);
+      updateClient();
+      HyperTape.wireCopyButtons();
+
+      // Wallet reports link here with ?copy=0x…
+      const wanted = new URLSearchParams(location.search).get("copy");
+      renderBuilder();
+      refreshFeeds().then(() => {
+        if (wanted && feeds.wallets && feeds.wallets.wallets.some((w) => w.addr === wanted.toLowerCase())) {
+          toggle(wanted.toLowerCase());
+          $("copy-bot").scrollIntoView();
+        }
+      });
+      setInterval(() => { if (!document.hidden) refreshFeeds(); }, 60000);
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshFeeds(); });
     })();
   </script>
 </body>

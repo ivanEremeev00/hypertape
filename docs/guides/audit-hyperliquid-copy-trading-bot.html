@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#faf8f3">
+  <title>How to Audit a Hyperliquid Copy-Trading Bot in 60 Seconds | HyperTape</title>
+  <meta name="description" content="Five checks for any self-hosted Hyperliquid copy-trading bot: key type, lockfile, hidden code, risk limits and builder fee. With commands you can paste.">
+  <link rel="canonical" href="https://hypertape.tgharbor.fyi/guides/audit-hyperliquid-copy-trading-bot.html">
+  <link rel="icon" type="image/png" href="/assets/avatar.png">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="HyperTape">
+  <meta property="og:title" content="How to Audit a Hyperliquid Copy-Trading Bot in 60 Seconds | HyperTape">
+  <meta property="og:description" content="Five checks for any self-hosted Hyperliquid copy-trading bot: key type, lockfile, hidden code, risk limits and builder fee. With commands you can paste.">
+  <meta property="og:url" content="https://hypertape.tgharbor.fyi/guides/audit-hyperliquid-copy-trading-bot.html">
+  <meta property="og:image" content="https://hypertape.tgharbor.fyi/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="/assets/site.css?v=1.3.1">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Article",
+      "headline": "How to audit a Hyperliquid copy-trading bot in 60 seconds",
+      "description": "Five checks for any self-hosted Hyperliquid copy-trading bot: key type, lockfile, hidden code, risk limits and builder fee. With commands you can paste.",
+      "url": "https://hypertape.tgharbor.fyi/guides/audit-hyperliquid-copy-trading-bot.html",
+      "mainEntityOfPage": "https://hypertape.tgharbor.fyi/guides/audit-hyperliquid-copy-trading-bot.html",
+      "image": "https://hypertape.tgharbor.fyi/og.png",
+      "inLanguage": "en",
+      "datePublished": "2026-12-27",
+      "dateModified": "2026-12-27",
+      "author": {
+        "@type": "Organization",
+        "name": "HyperTape",
+        "url": "https://hypertape.tgharbor.fyi/"
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "HyperTape",
+        "url": "https://hypertape.tgharbor.fyi/"
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Is it safe to give a copy-trading bot my private key?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Never give it your main wallet’s key. A Hyperliquid agent key is much safer because it cannot withdraw. It can still place losing trades, so limit what is in the account."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can a Hyperliquid agent wallet withdraw funds?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Agent wallets, also called API wallets, can sign trading actions for your account. Withdrawals and transfers to other addresses need the main wallet."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is an open-source bot automatically safe?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Open source means you can check it. Published code can still hide malicious lines, and its lockfile can fetch packages from an attacker’s registry."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I revoke a bot’s access?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Remove the agent on Hyperliquid’s API page, and sign a builder fee approval of 0% for the bot’s builder address. Close any positions the bot left open."
+          }
+        }
+      ]
+    }
+  ]
+}
+  </script>
+</head>
+<body>
+  <header>
+    <nav class="wrap nav" aria-label="Main">
+      <ul>
+        <li><a href="/#leaderboard">Leaderboard</a></li>
+        <li><a href="/#copy-bot">Copy bot</a></li>
+        <li><a href="/#verify">Verify</a></li>
+        <li><a href="/guides/" aria-current="page">Guides</a></li>
+        <li><a href="https://github.com/ivanEremeev00/hypertape">GitHub</a></li>
+      </ul>
+      <a class="brand" href="/"><svg width="28" height="25" viewBox="0 0 45 40" aria-hidden="true"><path fill="#0e7a56" d="M0 40h9l4.5-18h-9zM13 40h9l7.5-30h-9zM26 40h9l10-40h-9z"/></svg>HyperTape</a>
+      <a class="button primary" href="/connect.html">Connect wallet</a>
+    </nav>
+  </header>
+
+  <main class="article">
+    <p class="crumbs"><a href="/guides/">Guides</a></p>
+    <h1>How to audit a Hyperliquid copy-trading bot in 60 seconds</h1>
+    <p class="meta">HyperTape, 27 December 2026</p>
+    <p class="lede">A copy bot needs a key that can trade on your account, and a fake one can use it to take your money. These five checks take about a minute, need no wallet, and work on any bot. Try them on ours too.</p>
+
+    <p>Clone the repository, but do not install or run anything yet. Installing a package can already run code on your machine. Set <code>SRC</code> to the folder with the bot’s code and run the commands from the repository root.</p>
+    <pre class="wrapped" tabindex="0">git clone https://github.com/ivanEremeev00/hypertape &amp;&amp; cd hypertape
+SRC=src/hypertape_copy</pre>
+
+    <h2>1. Which key does it ask for?</h2>
+    <p>Hyperliquid has agent wallets, also called API wallets. An agent key can place and cancel orders for your account. It cannot withdraw. A copy bot needs nothing more.</p>
+    <p><strong>If a bot asks for your main wallet’s private key or seed phrase, stop.</strong> Copy trading does not need it, and whoever holds that key can empty the account.</p>
+    <pre class="wrapped" tabindex="0">grep -rniE 'private.?key|mnemonic|seed.?phrase' $SRC README.md | head -20</pre>
+    <p>Read what comes up. The agent key should be created on your own computer, and the bot should reject a main wallet key. Ours refuses to start when the signing address is the account itself, or when Hyperliquid does not list the agent as approved.</p>
+    <p>An agent key is still worth protecting. A thief cannot withdraw with it, but can lose your money in bad trades. Keep only what you can afford to lose in the account, and remove the agent when you stop.</p>
+
+    <h2>2. Where do its packages come from?</h2>
+    <p>Even if the bot’s own code is clean, its lockfile can fetch one package from a registry that an attacker runs. The address often looks almost right. Few people read lockfiles, which is why this works.</p>
+    <pre class="wrapped" tabindex="0"># Python
+grep -ohE 'https?://[^/" ]+' uv.lock poetry.lock requirements*.txt 2>/dev/null | sort | uniq -c
+# Node
+grep -ohE 'https?://[^/" ]+' package-lock.json yarn.lock pnpm-lock.yaml 2>/dev/null | sort | uniq -c</pre>
+    <p>For Python, expect only <code>pypi.org</code> and <code>files.pythonhosted.org</code>. For Node, expect <code>registry.npmjs.org</code>, and perhaps <code>registry.yarnpkg.com</code>. Read each name letter by letter. Links to project or funding pages are harmless, but a package download from anywhere else needs a very good reason.</p>
+    <p>Then check that downloads are pinned by hash, and install with the option that respects the lockfile: <code>uv sync --frozen</code> or <code>npm ci</code>. No lockfile at all means you get whatever is newest at the moment you install.</p>
+
+    <h2>3. Is anything hidden, and who does it talk to?</h2>
+    <p>One old trick is to put a harmless line on screen, then a few hundred spaces, then the real code. Your editor and the GitHub diff show only the harmless part. Another uses invisible Unicode characters, so that the code you read is not the code that runs.</p>
+    <pre class="wrapped" tabindex="0"># code pushed far off screen
+git grep -nIE '[[:space:]]{100,}[^[:space:]]' -- '*.py' '*.js' '*.ts' '*.sh'
+# code built while the bot runs
+grep -rInE '\b(eval|exec|__import__)\(|child_process|subprocess|base64' $SRC
+# every host it names
+grep -rIohE '(https?|wss?)://[^/" ,)]+' $SRC | sort | uniq -c</pre>
+    <p>If either of the first two prints something, read the code around it until you know why it is there. The third should be a short list. A Hyperliquid bot has to reach <code>api.hyperliquid.xyz</code>. Ask what every other host is for, above all webhooks, paste sites, URL shorteners and bare IP addresses.</p>
+    <p>Our repository has a <a href="https://github.com/ivanEremeev00/hypertape/blob/main/scripts/verify_supply_chain.py">script that runs checks 2 and 3</a>, including the invisible characters. It uses only Python’s standard library and runs on every change:</p>
+    <pre class="wrapped" tabindex="0">python3 scripts/verify_supply_chain.py</pre>
+    <p>Remember that a dishonest repository could ship a dishonest checker. Read the script before you run it, or use the commands above and judge the results yourself.</p>
+
+    <h2>4. What stops it when something goes wrong?</h2>
+    <p>Most losses with an honest bot come from bugs and bad days, not from theft. Look for these in the code, not only in the README:</p>
+    <ul>
+      <li><strong>Dry-run by default.</strong> Live trading should need a deliberate step. Ours needs a config setting and a command-line flag.</li>
+      <li><strong>Hard limits</strong> on order size, total exposure, leverage and daily loss, checked in one place that every order passes. Ours is <a href="https://github.com/ivanEremeev00/hypertape/blob/main/src/hypertape_copy/risk.py"><code>risk.py</code></a>.</li>
+      <li><strong>No double orders.</strong> If the answer to an order gets lost, the bot must check whether the order went through before it sends another. Look for a client order ID (<code>cloid</code>) that is saved before the order goes out.</li>
+      <li><strong>Hands off your own positions.</strong> It should close only what it opened. Even so, a separate account is safer.</li>
+      <li><strong>A kill switch</strong> that works while the bot is running, and a clear answer to what happens to open positions. With ours they stay open until you close them.</li>
+    </ul>
+
+    <h2>5. What does it cost, and who gets it?</h2>
+    <p>Hyperliquid lets an app add a builder fee to orders. Your main wallet has to approve the address and a maximum rate first. For perps that maximum can be up to 0.1%.</p>
+    <p>When your wallet shows the approval, compare two fields with the bot’s documentation: <code>builder</code>, the address that gets paid, and <code>maxFeeRate</code>, the most it can charge. For HyperTape the builder is <code>0xA166AB3eA874981B6758D110F7640aDa73974824</code> and the maximum is <code>0.03%</code>. To see what an account has approved, ask Hyperliquid:</p>
+    <pre class="wrapped" tabindex="0">curl -s https://api.hyperliquid.xyz/info -H 'Content-Type: application/json' \
+  -d '{"type":"maxBuilderFee","user":"0xYOUR_ACCOUNT","builder":"0xBUILDER"}'</pre>
+    <p>The answer is in tenths of a basis point, so <code>30</code> means 0.03% and <code>0</code> means nothing is approved. To revoke it, sign a new approval with a rate of 0%. You can do that at any time. Ours has a button for that on the <a href="/connect.html">connect page</a>.</p>
+    <p>A bot that says it is free and still asks for a builder approval owes you an explanation.</p>
+
+    <h2>What a minute cannot tell you</h2>
+    <p>These checks catch known tricks. They do not prove that a bot is safe or that it will make money, and they do not look inside its dependencies. If you plan to trade real size, read the signing and order code yourself or pay someone to do it. Until then, use dry-run and small limits.</p>
+    <div class="card">
+      <h3>Now check ours</h3>
+      <p>hypertape-copy is MIT-licensed and runs on your own computer. The security policy lists its hosts, its limits and an on-chain test trade you can look up.</p>
+      <div class="actions"><a class="button primary" href="https://github.com/ivanEremeev00/hypertape/blob/main/SECURITY.md">Read the security policy</a><a href="https://github.com/ivanEremeev00/hypertape">Source on GitHub</a><a href="/connect.html">Connect page</a></div>
+    </div>
+
+    <h2>Questions</h2>
+    <details>
+      <summary>Is it safe to give a copy-trading bot my private key?</summary>
+      <p>Never give it your main wallet’s key. A Hyperliquid agent key is much safer because it cannot withdraw. It can still place losing trades, so limit what is in the account.</p>
+    </details>
+    <details>
+      <summary>Can a Hyperliquid agent wallet withdraw funds?</summary>
+      <p>No. Agent wallets, also called API wallets, can sign trading actions for your account. Withdrawals and transfers to other addresses need the main wallet.</p>
+    </details>
+    <details>
+      <summary>Is an open-source bot automatically safe?</summary>
+      <p>No. Open source means you can check it. Published code can still hide malicious lines, and its lockfile can fetch packages from an attacker’s registry.</p>
+    </details>
+    <details>
+      <summary>How do I revoke a bot’s access?</summary>
+      <p>Remove the agent on Hyperliquid’s API page, and sign a builder fee approval of 0% for the bot’s builder address. Close any positions the bot left open.</p>
+    </details>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <div class="columns">
+        <div>
+          <a class="brand" href="/"><svg width="25" height="22" viewBox="0 0 45 40" aria-hidden="true"><path fill="#0e7a56" d="M0 40h9l4.5-18h-9zM13 40h9l7.5-30h-9zM26 40h9l10-40h-9z"/></svg>HyperTape</a>
+          <p style="margin-top:10px;max-width:34ch">Open-source copy trading and free wallet data for Hyperliquid.</p>
+        </div>
+        <div><h2>Copy trading</h2><ul><li><a href="/#leaderboard">Leaderboard</a></li><li><a href="/wallets/">Wallet reports</a></li><li><a href="/#copy-bot">Set up the bot</a></li><li><a href="/connect.html">Connect wallet</a></li></ul></div>
+        <div><h2>Trust</h2><ul><li><a href="https://github.com/ivanEremeev00/hypertape">Source on GitHub</a></li><li><a href="https://github.com/ivanEremeev00/hypertape/blob/main/SECURITY.md">Security policy</a></li><li><a href="/guides/">Guides</a></li></ul></div>
+        <div><h2>Free data</h2><ul><li><a href="https://t.me/HyperTapeHL">Telegram channel</a></li><li><a href="https://t.me/HyperTapeHLBot">Telegram bot</a></li><li><a href="/feed/wallets.json">JSON feed</a></li><li><a href="/#mcp">MCP server</a></li></ul></div>
+      </div>
+      <p class="small">HyperTape tracks a subset of public Hyperliquid wallets and is not affiliated with Hyperliquid. Data can be delayed. Copy trading can lose money. Nothing here is financial advice.</p>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,6 @@
+# @fontsource-variable/newsreader 6.0.0
+232b59cb3e3138c209195a13af2d909246589663e803781ebd4a653624d719ef  newsreader-latin-opsz-normal.woff2
+# @fontsource-variable/inter 6.0.0
+a2e46a1e7f9840d0f73f82010cb9acc0dd4e625de19e29b5b0ecf7ad14d27750  inter-latin-wght-normal.woff2
+# @fontsource-variable/jetbrains-mono 6.0.0
+57be6dfa3d6adb461b3d8bba9646b4b8cbd134cd0bb8f5399091c0db7cbaf974  jetbrains-mono-latin-wght-normal.woff2

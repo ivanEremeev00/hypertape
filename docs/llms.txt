@@ -1,12 +1,29 @@
 # HyperTape
 
-> HyperTape is a Hyperliquid whale tracker with a public wallet scanner, a read-only MCP server for perpetual futures data and Telegram alerts. The scanner and MCP tools are free and require no API key or wallet connection.
+> HyperTape publishes a free leaderboard of Hyperliquid wallets that are slow enough to copy, a wallet scanner, a JSON feed, Telegram alerts and a read-only MCP server. Its open-source copy-trading bot, hypertape-copy, runs on the user's own computer. All information is free. The only charge is a 0.03% builder fee on live fills of the copy bot.
 
 The Copyability Score (0–100) estimates how much time a follower might have to react. Higher scores indicate slower trading. The score cannot predict returns or identify bots with certainty.
 
 The scanner and MCP tool use the latest 200 fills by default. They count partial fills separately and estimate fills per day over a minimum window of one hour. For each coin, the latest opening or increase is paired with the next reduction or close to estimate median holding time.
 
 The first matching rule applies. Fewer than three fills give insufficient data. At least 80 fills per day or a median hold under five minutes suggests high-frequency trading (HFT). At least 20 fills per day or a hold under 30 minutes suggests scalping. Among remaining wallets, fewer than five fills per day or a hold of at least four hours indicates a copyable position trader. The rest are classified as copyable swing traders.
+
+## Self-hosted copy-trading bot
+
+- [hypertape-copy](https://github.com/ivanEremeev00/hypertape#self-hosted-copy-trading-bot-hypertape-copy) mirrors chosen wallets. MIT license, dry-run by default, hard limits on order size, exposure, leverage and daily loss.
+- It signs with a Hyperliquid agent key, which cannot withdraw. It refuses a main wallet key.
+- Fee: 0.03% per fill to `0xA166AB3eA874981B6758D110F7640aDa73974824`, on top of Hyperliquid's fee. The user's wallet approves it on the [connect page](https://hypertape.tgharbor.fyi/connect.html) and can revoke it there.
+- [Security policy](https://github.com/ivanEremeev00/hypertape/blob/main/SECURITY.md) lists its hosts, limits and commands to verify the code.
+- Copy trading can lose money. Past results do not predict returns.
+
+## Guides
+
+- [Why many top Hyperliquid wallets can't be copied](https://hypertape.tgharbor.fyi/guides/why-top-hyperliquid-wallets-cant-be-copied.html) covers fees, delay and hedged positions, with numbers from 76 tracked wallets.
+- [How to audit a Hyperliquid copy-trading bot](https://hypertape.tgharbor.fyi/guides/audit-hyperliquid-copy-trading-bot.html) has five checks with commands for any bot.
+
+## JSON feed
+
+- [wallets.json](https://hypertape.tgharbor.fyi/feed/wallets.json), [pulse.json](https://hypertape.tgharbor.fyi/feed/pulse.json) and [moves.json](https://hypertape.tgharbor.fyi/feed/moves.json) need no API key. `data_ts` is the time of the market data.
 
 ## Hyperliquid MCP server
 
@@ -26,6 +43,31 @@ The first matching rule applies. Fewer than three fills give insufficient data. 
 ## Scanner and Telegram
 
 - [Live wallet scanner](https://hypertape.tgharbor.fyi/#scanner) checks a public address or example wallet directly in the browser.
-- [Telegram bot @HyperTapeHLBot](https://t.me/HyperTapeHLBot?start=web) offers copyability filters, personal alerts and wallet watchlists.
+- [Telegram bot @HyperTapeHLBot](https://t.me/HyperTapeHLBot?start=web) sends personal alerts filtered by copyability, coin and size.
 - [Public channel @HyperTapeHL](https://t.me/HyperTapeHL) shares whale alerts and market updates.
-- [Telegram Stars pricing](https://hypertape.tgharbor.fyi/#pricing) for 30 days is 1,250 Stars for Pro (15 wallets) or 3,000 Stars for Alpha (50 wallets and group forwarding). Pro has a free 24-hour trial and shorter passes at 150 Stars for 48 hours or 350 Stars for 7 days.
+- Both are free. A user can track 25 wallets.
+
+## Wallet reports
+
+[All reports](https://hypertape.tgharbor.fyi/wallets/), snapshot of 26 December 2026. Ranks and badges change, so read [wallets.json](https://hypertape.tgharbor.fyi/feed/wallets.json) for current values.
+
+- [0x6fadc31ce2fd163b1aeecbd43ef1293e5150430d](https://hypertape.tgharbor.fyi/wallets/0x6fadc31ce2fd163b1aeecbd43ef1293e5150430d.html) Intraday, rank 1
+- [0x28595150c2e47d8291d994883fac8fe501efd3d8](https://hypertape.tgharbor.fyi/wallets/0x28595150c2e47d8291d994883fac8fe501efd3d8.html) Swing, rank 2
+- [0xefba0f56eef05f6a7d614ce519d2e284b46d3583](https://hypertape.tgharbor.fyi/wallets/0xefba0f56eef05f6a7d614ce519d2e284b46d3583.html) Swing, rank 3
+- [0x3923ef072f51e306f8c9b9e91adb7bc920da0dab](https://hypertape.tgharbor.fyi/wallets/0x3923ef072f51e306f8c9b9e91adb7bc920da0dab.html) Intraday, rank 4
+- [0x169ba96d963e77a87dbe58922ecdcdd0f0cf3315](https://hypertape.tgharbor.fyi/wallets/0x169ba96d963e77a87dbe58922ecdcdd0f0cf3315.html) Intraday, rank 5
+- [0x6041f881358c71d64bc9253c9ba0391df69f7d98](https://hypertape.tgharbor.fyi/wallets/0x6041f881358c71d64bc9253c9ba0391df69f7d98.html) Intraday, rank 6
+- [0x75d0051e8bb42fa53ef1be9951963a69ad1adf0a](https://hypertape.tgharbor.fyi/wallets/0x75d0051e8bb42fa53ef1be9951963a69ad1adf0a.html) Intraday, rank 7
+- [0x591dc00caa73658b99cbd5398484cf5e833dc3d5](https://hypertape.tgharbor.fyi/wallets/0x591dc00caa73658b99cbd5398484cf5e833dc3d5.html) Intraday, rank 8
+- [0x9337ce7e633230aa6f32e3c10d0a26aedf92a82b](https://hypertape.tgharbor.fyi/wallets/0x9337ce7e633230aa6f32e3c10d0a26aedf92a82b.html) Intraday, rank 9
+- [0x50e4a02362373d9dae47f340c82fa146e1d06158](https://hypertape.tgharbor.fyi/wallets/0x50e4a02362373d9dae47f340c82fa146e1d06158.html) Intraday, rank 10
+- [0xba49b2e0ac439011898613b7f2191b6f7c5c94aa](https://hypertape.tgharbor.fyi/wallets/0xba49b2e0ac439011898613b7f2191b6f7c5c94aa.html) Intraday, rank 14
+- [0x4a0b172b1f5bb70746c01583abcf2cb915e6e13a](https://hypertape.tgharbor.fyi/wallets/0x4a0b172b1f5bb70746c01583abcf2cb915e6e13a.html) Intraday, rank 15
+- [0x9cfd5c45334201f50156a923c93a4a64a857b19b](https://hypertape.tgharbor.fyi/wallets/0x9cfd5c45334201f50156a923c93a4a64a857b19b.html) Swing, rank 16
+- [0xccb8aae891ef4d158b0fc897e21d067904afb35c](https://hypertape.tgharbor.fyi/wallets/0xccb8aae891ef4d158b0fc897e21d067904afb35c.html) Intraday, rank 18
+- [0x4fe1b11b9eb2c9b7c09d2aca403da18eb9792548](https://hypertape.tgharbor.fyi/wallets/0x4fe1b11b9eb2c9b7c09d2aca403da18eb9792548.html) Swing, rank 20
+- [0x51a3ae53b422b6bf23393fa4c73081bd25d7f591](https://hypertape.tgharbor.fyi/wallets/0x51a3ae53b422b6bf23393fa4c73081bd25d7f591.html) Swing, rank 21
+- [0xa5dc83917e321629cdd0467214c45871ff373c06](https://hypertape.tgharbor.fyi/wallets/0xa5dc83917e321629cdd0467214c45871ff373c06.html) Swing, rank 22
+- [0xf33364a83b6002d5070ec5fa31f5d9eb93572732](https://hypertape.tgharbor.fyi/wallets/0xf33364a83b6002d5070ec5fa31f5d9eb93572732.html) Swing, rank 24
+- [0x5bdd2a75e66153634ab14f938ebcfa3695f30460](https://hypertape.tgharbor.fyi/wallets/0x5bdd2a75e66153634ab14f938ebcfa3695f30460.html) Intraday, rank 30
+- [0x8ee071baaff1dc9cf19b140f47853c684d495ed4](https://hypertape.tgharbor.fyi/wallets/0x8ee071baaff1dc9cf19b140f47853c684d495ed4.html) Intraday, rank 31
