@@ -379,7 +379,7 @@ def to_full_hour(w, b):
     b.engine.tick()
 
 
-@pytest.mark.parametrize("rate, waits", [("0.0001", True), ("0.0000125", False), (None, True)])
+@pytest.mark.parametrize("rate, waits", [("0.0001", True), ("0.0000125", True), ("0.000000001", False), (None, True)])
 def test_r04_a_missing_payment_counts_only_if_it_is_worth_something(pair, rate, waits):
     w, b = pair
     open_btc(w, b, ".398")  # about $199

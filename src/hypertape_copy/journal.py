@@ -9,7 +9,7 @@ from decimal import Decimal
 
 from .api import Account, ApiError, InfoClient, to_decimal
 from .constants import BUILDER_FEE_TENTHS_BP, DEFAULT_TAKER_RATE
-from .state import CLOID_PREFIX, HOUR_MS, ZERO, Intent, State, day_start
+from .state import CLOID_PREFIX, FUNDING_WINDOW_MS, HOUR_MS, ZERO, Intent, State, day_start
 
 log = logging.getLogger("hypertape_copy")
 OVERLAP_MS = 120_000
@@ -19,7 +19,7 @@ CLOCK_SLACK_MS = 60_000
 SETTLE_MS = 120_000  # how long the fill list may lag behind the account
 FUNDING_DELAY_MS = 5_000  # payments appear within a second after the full hour
 FUNDING_RETRY_MS = 10_000
-NEGLIGIBLE_FUNDING = Decimal("0.01")
+SMALLEST_FUNDING = Decimal("0.000001")  # USDC has six decimals, so less than this is never charged
 
 
 def attribute(owned: Decimal, account: Decimal, change: Decimal) -> Decimal:
@@ -66,16 +66,16 @@ class Journal:
 
     def _start(self, own: Account) -> None:
         """First use of this database: everything open now is manual, once the user has confirmed that."""
-        with self.state.transaction():
+        with self.state.transaction():  # all or nothing: an interrupted start must begin again
             for coin, position in own.positions.items():
                 self.state.set_account_size(coin, position.szi, position.entry_px)
             self.state.put("epoch_ms", own.time_ms)
             self.state.put("fills_ms", own.time_ms)
             self.state.put("funding_ms", own.time_ms)
             self.state.open_day(day_start(self.state.clock_ms()), ZERO)
-        if own.positions and not self.state.get("lost_ms"):
-            # Fill history is limited, so no search could prove that an earlier run did not open these.
-            self._lose_history("This account holds positions, and this computer has no record of who opened them")
+            if own.positions and not self.state.get("lost_ms"):
+                # Fill history is limited, so no search could prove that an earlier run did not open these.
+                self._lose_history("This account holds positions, and this computer has no record of who opened them")
 
     def sync(self, own: Account, assets, force: bool = False) -> None:
         """Book new history. Afterwards every coin not in broken matches the account snapshot."""
@@ -112,8 +112,9 @@ class Journal:
         return out
 
     def _lose_history(self, reason: str) -> None:
-        self.state.lose_history()
-        self.state.halt("lost_history", reason)
+        with self.state.transaction():
+            self.state.lose_history()
+            self.state.halt("lost_history", reason)
         log.critical(
             "ALERT: %s. Today's loss and the origin of open positions are unknown. New entries stop for the rest of the "
             "UTC day, and until you check the account and run: hypertape-copy resume --accept-lost-history", reason
@@ -150,11 +151,11 @@ class Journal:
                     cursor = max(cursor, time_ms)
             state.put("fills_ms", cursor)
             state.put("scanned", 1)
-        if lost:
-            self._lose_history(
-                "Hyperliquid shows bot trades that this computer has no record of. The history was reset or restored, "
-                "or another bot trades this account"
-            )
+            if lost:
+                self._lose_history(
+                    "Hyperliquid shows bot trades that this computer has no record of. The history was reset or "
+                    "restored, or another bot trades this account"
+                )
         self._freeze(own, broken)
 
     def _freeze(self, own: Account, broken: set[str]) -> None:
@@ -251,13 +252,13 @@ class Journal:
             self._funding_try = now
             self._sync_funding(first)
             for hour, coin, value in due:
-                if not state.has_funding(coin, hour) and not self._negligible(coin, hour, value):
+                if not state.has_funding(coin, hour) and not self._never_charged(coin, hour, value):
                     log.info("Waiting for a %s funding payment before any new entry", coin)
                     return
         state.put("funding_hour", max(last, first - HOUR_MS))
 
-    def _negligible(self, coin: str, hour: int, value: Decimal) -> bool:
-        """No payment is listed. That is fine only if the public rate says it is worth next to nothing."""
+    def _never_charged(self, coin: str, hour: int, value: Decimal) -> bool:
+        """No payment is listed. That is fine only if the public rate says it rounds to nothing."""
         try:
             rates = [
                 to_decimal(row["fundingRate"])
@@ -266,19 +267,25 @@ class Journal:
             ]
         except (KeyError, TypeError, ValueError):
             raise ApiError("Unexpected funding format") from None
-        return bool(rates) and abs(value * rates[0]) < NEGLIGIBLE_FUNDING
+        return bool(rates) and abs(value * rates[0]) < SMALLEST_FUNDING
 
     def _funding(self, start: int):
-        """The bot's share of each payment, by the size it owned at that moment. Negative means paid."""
+        """The bot's share of each payment. Negative means paid.
+
+        A fill can carry the same time as the payment. The charged size then tells which of them came first.
+        If it does not, the share that is worst for the bot counts.
+        """
         for row in self.info.funding_since(self.user, start):
             try:
                 delta, time_ms = row["delta"], int(row["time"])
                 coin, size, amount = delta["coin"], to_decimal(delta["szi"]), to_decimal(delta["usdc"])
             except (KeyError, TypeError, ValueError):
                 raise ApiError("Unexpected funding format") from None
-            owned = self.state.last_fill(coin, time_ms)[0]
-            share = min(Decimal(1), owned / size) if owned * size > 0 else ZERO
-            yield f"{time_ms}:{coin}", coin, time_ms, amount * share
+            hour = time_ms // HOUR_MS * HOUR_MS
+            held = self.state.held_between(coin, hour, max(time_ms, hour + FUNDING_WINDOW_MS))
+            sizes = [owned for owned, account, _ in held if account == size] or [owned for owned, _, _ in held]
+            shares = [min(Decimal(1), owned / size) if owned * size > 0 else ZERO for owned in sizes]
+            yield f"{time_ms}:{coin}", coin, time_ms, min((amount * share for share in shares), default=ZERO)
 
     def _open_day(self) -> None:
         """Value the position held at 00:00 UTC at the price of that minute."""
@@ -317,7 +324,7 @@ class PaperJournal(Journal):
     def _lose_history(self, reason: str) -> None:
         self.state.put("lost", "")  # paper money: starting over is fine
 
-    def _negligible(self, coin: str, hour: int, value: Decimal) -> bool:
+    def _never_charged(self, coin: str, hour: int, value: Decimal) -> bool:
         return False  # the estimate itself comes from the public rate, so it must be there
 
     def _funding(self, start: int):
@@ -328,7 +335,8 @@ class PaperJournal(Journal):
                     time_ms, rate = int(row["time"]), to_decimal(row["fundingRate"])
                 except (KeyError, TypeError, ValueError):
                     raise ApiError("Unexpected funding format") from None
-                size, price = self.state.last_fill(coin, time_ms)
+                held = self.state.held_between(coin, time_ms, time_ms)
+                size, _, price = held[-1] if held else (ZERO, ZERO, ZERO)
                 yield f"{time_ms}:{coin}", coin, time_ms, -size * price * rate
 
 

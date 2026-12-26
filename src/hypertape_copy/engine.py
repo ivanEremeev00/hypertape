@@ -317,7 +317,6 @@ class Engine:
             self.feed.refresh()
         leaders = self.config.all_leaders
         rows = self.state.leader_rows()
-        before = {coin: self.state.net(coin) for coin in {row.coin for row in rows.values()}}
         copied = {who for (who, _), row in rows.items() if row.target or row.changed_ms}
         reads: list[tuple[str, Account, bool, int]] = []
         for leader in sorted(leaders, key=lambda who: who not in copied):  # open positions come first
@@ -341,15 +340,24 @@ class Engine:
                 self._unsay(leader)
             allow = not reason and (not resumed or self.config.copy_existing_on_start)
             reads.append((leader, account, allow, now))
-        changed = self._changes(reads, rows)
+        changed = self._changes(reads)
         with self.state.transaction():
+            before = {coin: self.state.net(coin) for coin in {row.coin for row in changed}}
+            filled: dict[tuple[str, str], Decimal] = {}
+            growing = set()
+            for coin in before:
+                shared = self.state.share_fills(coin)
+                filled |= {(row.leader, coin): row.filled for row, _, _ in shared}
+                growth, asset = sum((abs(part) for _, _, part in shared), ZERO), self.assets.get(coin)
+                if growth and (asset is None or asset.round_size(growth)):  # less than one lot cannot be filled
+                    growing.add(coin)
             for row in changed:
                 if grew(rows.get((row.leader, row.coin), LeaderRow(row.leader, row.coin)), row):
-                    self._remember_equity(row.coin)
+                    self._remember_equity(row.coin, row.coin in growing)
             for row in changed:
-                self.state.save_leader_row(row)
-            for coin in {row.coin for row in changed}:
-                self._cap(coin, before.get(coin, ZERO))
+                self.state.save_leader_row(replace(row, filled=filled.get((row.leader, row.coin), ZERO)))
+            for coin, net in before.items():
+                self._cap(coin, net)
         for leader in {row.leader for row in rows.values() if row.target} - set(leaders):
             self._blocked[leader] = "it is no longer in the config"
             self._say(
@@ -384,9 +392,9 @@ class Engine:
             return self.feed.entry_block(leader) if self.feed else "the wallet feed is not configured"
         return None
 
-    def _changes(self, reads: list[tuple[str, Account, bool, int]], rows: dict[tuple[str, str], LeaderRow]):
+    def _changes(self, reads: list[tuple[str, Account, bool, int]]) -> list[LeaderRow]:
         """Turn the leader reads into new rows. Growth is sized only from an equity that was just confirmed."""
-        pairs = self._leader_changes(reads, rows)
+        pairs = self._leader_changes(reads)
         if not any(grew(old, new) for old, new in pairs):
             return [new for _, new in pairs]
         try:
@@ -394,18 +402,16 @@ class Engine:
         except ApiError as error:
             self._say("equity", f"Cannot confirm this account's equity ({error}). New entries wait, exits go on")
             # A flip still closes the old side. All other growth is seen again next pass, as if it were new.
-            now = self.state.clock_ms()
+            now, pairs = self.state.clock_ms(), self._leader_changes(reads)
             flips = [(o, n) for o, n in pairs if (o.szi - o.baseline) * (n.szi - n.baseline) < 0]
             return [new for old, new in pairs if not grew(old, new)] + [
                 advance(old, ZERO, ZERO, False, now) for old, _ in flips
             ]
         self._unsay("equity")
-        return [new for _, new in self._leader_changes(reads, rows)]
+        return [new for _, new in self._leader_changes(reads)]  # again: the refresh may have booked trades
 
-    def _leader_changes(
-        self, reads: list[tuple[str, Account, bool, int]], rows: dict[tuple[str, str], LeaderRow]
-    ) -> list[tuple[LeaderRow, LeaderRow]]:
-        out = []
+    def _leader_changes(self, reads: list[tuple[str, Account, bool, int]]) -> list[tuple[LeaderRow, LeaderRow]]:
+        out, rows = [], self.state.leader_rows()
         for leader, account, allow, now in reads:
             share = self.config.size_multiplier / len(self.config.all_leaders)
             scale = max(self._own.equity_low, ZERO) * share / account.equity_high
@@ -418,20 +424,18 @@ class Engine:
                     out.append((old, new))
         return out
 
-    def _remember_equity(self, coin: str) -> None:
-        """Note the equity behind the open part of a target. If parts differ, the largest counts for all."""
-        owned, target = self.state.owned_size(coin), self.state.target(coin)
-        open_part = target * owned < 0 or abs(target) > abs(owned)
-        earlier = Decimal(self.state.get(f"sized:{coin}", "0")) if open_part else ZERO
+    def _remember_equity(self, coin: str, growing: bool) -> None:
+        """Note the equity behind the open growth of a coin. If parts differ, the largest counts for all."""
+        earlier = Decimal(self.state.get(f"sized:{coin}", "0")) if growing else ZERO
         self.state.put(f"sized:{coin}", max(self._own.equity_low, earlier))
 
     def _fit_equity(self, coin: str) -> None:
-        """Shrink what is still to be bought if equity fell since it was sized. What is filled stays."""
+        """Shrink each leader's open growth if equity fell since it was sized. What is filled stays."""
         owned, target = self.state.owned_size(coin), self.state.target(coin)
         sized, equity = Decimal(self.state.get(f"sized:{coin}", "0")), max(self._own.equity_low, ZERO)
         if equity < sized and target * owned >= 0 and abs(target) > abs(owned):
             with self.state.transaction():
-                self.state.shrink_target(coin, owned + (target - owned) * equity / sized)
+                self.state.scale_growth(coin, equity / sized)
                 self.state.put(f"sized:{coin}", equity)
 
     def _cap(self, coin: str, before: Decimal) -> None:
@@ -623,8 +627,8 @@ class Engine:
         return outcome
 
     def _settle_targets(self) -> None:
-        """Forget finished leader exits, so an outage of that leader no longer freezes the coin."""
-        for coin in {row.coin for row in self.state.leader_rows().values() if row.changed_ms and not row.target}:
+        """Note what is done: fills belong to their leaders, and a finished exit no longer depends on its leader."""
+        for coin in {row.coin for row in self.state.leader_rows().values() if row.changed_ms}:
             gap = abs(self.state.target(coin) - self.state.owned_size(coin))
             asset = self.assets.get(coin)
             if coin not in self.state.pending() and (not gap or asset and not asset.round_size(gap)):

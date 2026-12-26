@@ -23,7 +23,8 @@ ZERO = Decimal(0)
 DAY_MS = 86_400_000
 HOUR_MS = 3_600_000
 FUNDING_WINDOW_MS = 1_000  # funding is charged within this time after the full hour
-VERSION = 3
+VERSION = 4
+MATCHED = Decimal("1e-12")  # far below any lot size, so only the rounding of divisions is ignored
 # Client order IDs start with "HTPC". The bot can recognize its own orders even without its database.
 CLOID_PREFIX = "0x48545043"
 # Fixed per OS user. It is not configurable, so another config cannot start with a clean loss history.
@@ -36,7 +37,7 @@ CREATE TABLE account_positions (coin TEXT PRIMARY KEY, szi TEXT NOT NULL, entry_
 CREATE TABLE coin_factors (coin TEXT PRIMARY KEY, factor TEXT NOT NULL);
 CREATE TABLE leader_positions (
   leader TEXT NOT NULL, coin TEXT NOT NULL, szi TEXT NOT NULL, baseline TEXT NOT NULL,
-  target TEXT NOT NULL, changed_ms INTEGER NOT NULL, PRIMARY KEY (leader, coin));
+  target TEXT NOT NULL, changed_ms INTEGER NOT NULL, filled TEXT NOT NULL, PRIMARY KEY (leader, coin));
 CREATE TABLE fills (
   key TEXT PRIMARY KEY, seq INTEGER NOT NULL, coin TEXT NOT NULL, time_ms INTEGER NOT NULL, px TEXT NOT NULL,
   change TEXT NOT NULL, bot_change TEXT NOT NULL, bot_fee TEXT NOT NULL, owned_after TEXT NOT NULL,
@@ -111,6 +112,7 @@ class LeaderRow:
     baseline: Decimal = ZERO
     target: Decimal = ZERO
     changed_ms: int = 0  # last change that we copied. Zero for a position that is only a baseline
+    filled: Decimal = ZERO  # its part of the bot's real position, see State.share_fills
 
 
 @dataclass(frozen=True)
@@ -310,25 +312,20 @@ class State:
                     total = Decimal(filled[0]) + abs(change)
                     self.db.execute("UPDATE intents SET filled = ? WHERE cloid = ?", (str(total), cloid))
 
-    def last_fill(self, coin: str, time_ms: int) -> tuple[Decimal, Decimal]:
-        """Bot-owned size at a past moment, and the price of the last fill before it."""
-        row = self.db.execute(
-            "SELECT owned_after, px FROM fills WHERE coin = ? AND time_ms <= ? ORDER BY seq DESC LIMIT 1",
-            (coin, time_ms),
-        ).fetchone()
-        return (Decimal(row[0]), Decimal(row[1])) if row else (ZERO, ZERO)
+    def held_between(self, coin: str, start_ms: int, end_ms: int) -> list[tuple[Decimal, Decimal, Decimal]]:
+        """Every (bot-owned size, account size, last fill price) in a period, the one it began with first."""
+        query = "SELECT owned_after, account_after, px FROM fills WHERE coin = ? AND "
+        rows = self.db.execute(query + "time_ms < ? ORDER BY seq DESC LIMIT 1", (coin, start_ms)).fetchall()
+        rows += self.db.execute(query + "time_ms BETWEEN ? AND ? ORDER BY seq", (coin, start_ms, end_ms)).fetchall()
+        return [tuple(map(Decimal, row)) for row in rows]
 
     def funding_due(self, hour: int) -> dict[str, Decimal]:
         """Coins that the bot may have held when an hour's funding was charged, and the largest value held."""
         out = {}
         later = self.db.execute("SELECT DISTINCT coin FROM fills WHERE time_ms >= ?", (hour,))
         for coin in set(self.owned()) | {row["coin"] for row in later}:
-            within = self.db.execute(
-                "SELECT owned_after, px FROM fills WHERE coin = ? AND time_ms > ? AND time_ms < ?",
-                (coin, hour, hour + FUNDING_WINDOW_MS),
-            )
-            held = [self.last_fill(coin, hour), *((Decimal(r[0]), Decimal(r[1])) for r in within)]
-            value = max(abs(size) * price for size, price in held)
+            held = self.held_between(coin, hour, hour + FUNDING_WINDOW_MS)
+            value = max((abs(size) * price for size, _, price in held), default=ZERO)
             if value:
                 out[coin] = value
         return out
@@ -420,7 +417,11 @@ class State:
     def leader_rows(self) -> dict[tuple[str, str], LeaderRow]:
         return {
             (r["leader"], r["coin"]): LeaderRow(
-                r["leader"], r["coin"], *(Decimal(r[k]) for k in ("szi", "baseline", "target")), r["changed_ms"]
+                r["leader"],
+                r["coin"],
+                *(Decimal(r[k]) for k in ("szi", "baseline", "target")),
+                r["changed_ms"],
+                Decimal(r["filled"]),
             )
             for r in self.db.execute("SELECT * FROM leader_positions ORDER BY leader, coin")
         }
@@ -434,8 +435,8 @@ class State:
             self.db.execute("DELETE FROM leader_positions WHERE leader = ? AND coin = ?", (row.leader, row.coin))
             return
         self.db.execute(
-            "INSERT OR REPLACE INTO leader_positions VALUES (?, ?, ?, ?, ?, ?)",
-            (row.leader, row.coin, str(row.szi), str(row.baseline), str(row.target), row.changed_ms),
+            "INSERT OR REPLACE INTO leader_positions VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (row.leader, row.coin, *map(str, (row.szi, row.baseline, row.target)), row.changed_ms, str(row.filled)),
         )
 
     def net(self, coin: str) -> Decimal:
@@ -452,23 +453,67 @@ class State:
     def target(self, coin: str) -> Decimal:
         return self.net(coin) * self.factor(coin)
 
-    def shrink_target(self, coin: str, size: Decimal) -> None:
-        """Scale every contribution so that the target drops to a size. Never raises or flips it."""
+    def share_fills(self, coin: str) -> list[tuple[LeaderRow, Decimal, Decimal]]:
+        """Divide the bot's position among the leaders behind it. Call this before any target changes.
+
+        Fills move every leader's part toward its target by the same fraction. Returns each leader's row, its
+        target after the coin cap, and its open growth: the part of that target that is still to be filled.
+        """
+        factor, owned = self.factor(coin), self.owned_size(coin)
+        rows = [(row, row.target * factor) for row in self.leader_rows().values() if row.coin == coin]
+        filled = sum((row.filled for row, _ in rows), ZERO)
+        gap, moved = sum((target for _, target in rows), ZERO) - filled, owned - filled
+        if gap * moved < 0:
+            moved = ZERO
+        elif abs(moved) >= abs(gap):
+            moved = gap = Decimal(1)
+        parts = [row.filled + (target - row.filled) * moved / gap for row, target in rows]
+        total = sum(parts, ZERO)
+        if abs(total - owned) > MATCHED:  # a hand trade, or less than one lot
+            parts = [part * max(owned / total, ZERO) if total else ZERO for part in parts]
+        out = []
         with self.transaction():
-            total = self.target(coin)
-            factor = size / total if size * total > 0 else ZERO
-            if factor >= 1:
+            for (row, target), part in zip(rows, parts):
+                row = replace(row, filled=part)
+                self.save_leader_row(row)
+                kept = ZERO if part * target <= 0 else min(part, target, key=abs)
+                out.append((row, target, target - kept))
+        return out
+
+    def scale_growth(self, coin: str, ratio: Decimal) -> None:
+        """Size the open growth of every leader again. What is filled stays, and so do reductions."""
+        with self.transaction():
+            for row, target, growth in self.share_fills(coin):
+                self.save_leader_row(replace(row, target=(target - growth * (1 - ratio)) / self.factor(coin)))
+
+    def shrink_target(self, coin: str, size: Decimal) -> None:
+        """Lower the target to a size. Open growth goes first, then filled parts. Never raises or flips it."""
+        with self.transaction():
+            shared, total = self.share_fills(coin), self.target(coin)
+            if size * total <= 0:
+                for row, _, _ in shared:
+                    self.save_leader_row(replace(row, target=ZERO))
                 return
-            for row in self.leader_rows().values():
-                if row.coin == coin:
-                    self.save_leader_row(replace(row, target=row.target * factor))
+            excess = abs(total) - abs(size)
+            if excess <= 0:
+                return
+            shared = [item for item in shared if item[1] * total > 0]  # leaders on the other side are not cut
+            growth = sum((abs(open_part) for _, _, open_part in shared), ZERO)
+            kept = sum((abs(target) for _, target, _ in shared), ZERO) - growth
+            cut = min(Decimal(1), excess / growth) if growth else ZERO
+            rest = max(ZERO, excess - growth) / kept if kept else ZERO
+            for row, target, open_part in shared:
+                target -= open_part * cut + (target - open_part) * rest
+                self.save_leader_row(replace(row, target=target / self.factor(coin)))
 
     def settle_target(self, coin: str) -> None:
-        """The position matches the target. Leaders that already left stop counting as contributors."""
+        """The position matches the target. Nothing is open, and leaders that already left stop counting."""
         with self.transaction():
+            factor = self.factor(coin)
             for row in self.contributors(coin):
-                if not row.target:
-                    self.save_leader_row(replace(row, changed_ms=0))
+                self.save_leader_row(
+                    replace(row, filled=row.target * factor, changed_ms=row.changed_ms if row.target else 0)
+                )
 
     def forget_targets(self) -> None:
         """Stop mirroring everything open now. Later leader changes count as new."""
