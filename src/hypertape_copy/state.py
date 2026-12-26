@@ -23,7 +23,7 @@ ZERO = Decimal(0)
 DAY_MS = 86_400_000
 HOUR_MS = 3_600_000
 FUNDING_WINDOW_MS = 1_000  # funding is charged within this time after the full hour
-VERSION = 5
+VERSION = 6
 # Client order IDs start with "HTPC". The bot can recognize its own orders even without its database.
 CLOID_PREFIX = "0x48545043"
 # Fixed per OS user. It is not configurable, so another config cannot start with a clean loss history.
@@ -36,7 +36,7 @@ CREATE TABLE account_positions (coin TEXT PRIMARY KEY, szi TEXT NOT NULL, entry_
 CREATE TABLE coin_factors (coin TEXT PRIMARY KEY, factor TEXT NOT NULL);
 CREATE TABLE leader_positions (
   leader TEXT NOT NULL, coin TEXT NOT NULL, szi TEXT NOT NULL, baseline TEXT NOT NULL,
-  target TEXT NOT NULL, changed_ms INTEGER NOT NULL, filled TEXT NOT NULL, sized TEXT NOT NULL,
+  target TEXT NOT NULL, changed_ms INTEGER NOT NULL, filled TEXT NOT NULL, additions TEXT NOT NULL,
   PRIMARY KEY (leader, coin));
 CREATE TABLE fills (
   key TEXT PRIMARY KEY, seq INTEGER NOT NULL, coin TEXT NOT NULL, time_ms INTEGER NOT NULL, px TEXT NOT NULL,
@@ -113,7 +113,8 @@ class LeaderRow:
     target: Decimal = ZERO
     changed_ms: int = 0  # last change that we copied. Zero for a position that is only a baseline
     filled: Decimal = ZERO  # its part of the bot's real position, see State.share_fills
-    sized: Decimal = ZERO  # our equity when its open growth was sized. Zero when nothing is open
+    # What was added since the target was last reached, oldest first: (size, our equity when it was sized).
+    additions: tuple[tuple[Decimal, Decimal], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -423,7 +424,7 @@ class State:
                 *(Decimal(r[k]) for k in ("szi", "baseline", "target")),
                 r["changed_ms"],
                 Decimal(r["filled"]),
-                Decimal(r["sized"]),
+                tuple((Decimal(size), Decimal(equity)) for size, equity in json.loads(r["additions"])),
             )
             for r in self.db.execute("SELECT * FROM leader_positions ORDER BY leader, coin")
         }
@@ -440,7 +441,7 @@ class State:
             "INSERT OR REPLACE INTO leader_positions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 *(row.leader, row.coin, *map(str, (row.szi, row.baseline, row.target)), row.changed_ms),
-                *map(str, (row.filled, row.sized)),
+                *(str(row.filled), json.dumps([[str(size), str(equity)] for size, equity in row.additions])),
             ),
         )
 
@@ -485,12 +486,20 @@ class State:
         return out
 
     def fit_growth(self, coin: str, equity: Decimal) -> None:
-        """Shrink open growth that was sized from more equity. What is filled stays, and so do reductions."""
+        """Shrink every open addition that was sized from more equity. What is filled stays, and so do reductions.
+
+        The oldest addition fills first, so what is still open belongs to the newest ones.
+        """
         with self.transaction():
-            for row, target, growth in self.share_fills(coin):
-                if row.sized > equity:
-                    target -= growth * (1 - equity / row.sized)
-                    self.save_leader_row(replace(row, target=target / self.factor(coin), sized=equity))
+            factor = self.factor(coin)
+            for row, _, growth in self.share_fills(coin):
+                left, target, additions = growth / factor, row.target, []
+                for size, sized in reversed(row.additions):
+                    part = min(size, left, key=abs)
+                    fitted = part * equity / sized if sized > equity else part
+                    left, target = left - part, target - part + fitted
+                    additions = [(size - part, sized), (fitted, min(sized, equity)), *additions]
+                self.save_leader_row(replace(row, target=target, additions=tuple(a for a in additions if a[0])))
 
     def shrink_target(self, coin: str, size: Decimal) -> None:
         """Lower the target to a size. Open growth goes first, then filled parts. Never raises or flips it."""
@@ -498,7 +507,7 @@ class State:
             shared, total = self.share_fills(coin), self.target(coin)
             if size * total <= 0:
                 for row, _, _ in shared:
-                    self.save_leader_row(replace(row, target=ZERO))
+                    self.save_leader_row(replace(row, target=ZERO, additions=()))
                 return
             excess = abs(total) - abs(size)
             if excess <= 0:
@@ -510,7 +519,8 @@ class State:
             rest = max(ZERO, excess - growth) / kept if kept else ZERO
             for row, target, open_part in shared:
                 target -= open_part * cut + (target - open_part) * rest
-                self.save_leader_row(replace(row, target=target / self.factor(coin)))
+                additions = tuple((part * (1 - cut), sized) for part, sized in row.additions) if cut < 1 else ()
+                self.save_leader_row(replace(row, target=target / self.factor(coin), additions=additions))
 
     def settle_target(self, coin: str) -> None:
         """The position matches the target. Nothing is open, and leaders that already left stop counting."""
@@ -518,14 +528,16 @@ class State:
             factor = self.factor(coin)
             for row in self.contributors(coin):
                 self.save_leader_row(
-                    replace(row, filled=row.target * factor, sized=ZERO, changed_ms=row.changed_ms if row.target else 0)
+                    replace(
+                        row, filled=row.target * factor, additions=(), changed_ms=row.changed_ms if row.target else 0
+                    )
                 )
 
     def forget_targets(self) -> None:
         """Stop mirroring everything open now. Later leader changes count as new."""
         with self.transaction():
             for row in self.leader_rows().values():
-                self.save_leader_row(replace(row, target=ZERO, baseline=row.szi, changed_ms=0))
+                self.save_leader_row(replace(row, target=ZERO, baseline=row.szi, changed_ms=0, additions=()))
 
     # Order intents
 

@@ -148,7 +148,7 @@ class Engine:
             if recheck:
                 self.recheck = self._bot_orders_open()
             # Open growth needs a confirmed equity, before it is netted with new signals.
-            growing = any(row.sized and row.target for row in self.state.leader_rows().values())
+            growing = any(row.additions for row in self.state.leader_rows().values())
             self._refresh(full=recheck, verify=growing)
         except ApiError as error:
             self._say("hold", f"HOLD: {error}. No orders this pass")
@@ -352,10 +352,13 @@ class Engine:
             current = self.state.leader_rows()
             for row in changed:
                 old = current.get((row.leader, row.coin), LeaderRow(row.leader, row.coin))
-                sized = old.sized if row.target * old.target > 0 else ZERO
-                if abs(row.target) > abs(old.target) or row.target * old.target < 0:
-                    sized = self._own.equity_low  # never less than before: a fall has already resized older growth
-                self.state.save_leader_row(replace(row, filled=old.filled, sized=sized))
+                if row.target * old.target <= 0:
+                    additions = ((row.target, self._own.equity_low),) if row.target else ()
+                elif abs(row.target) > abs(old.target):
+                    additions = (*old.additions, (row.target - old.target, self._own.equity_low))
+                else:
+                    additions = tuple((size * row.target / old.target, sized) for size, sized in old.additions)
+                self.state.save_leader_row(replace(row, filled=old.filled, additions=additions))
             for coin, net in before.items():
                 self._cap(coin, net)
         for leader in {row.leader for row in rows.values() if row.target} - set(leaders):
@@ -425,9 +428,10 @@ class Engine:
         return out
 
     def _fit_equity(self) -> None:
-        """Shrink each leader's open growth if equity fell since it was sized. What is filled stays."""
+        """Shrink the open additions that were sized from more equity than there is now. What is filled stays."""
         equity = max(self._own.equity_low, ZERO)
-        for coin in {row.coin for row in self.state.leader_rows().values() if row.sized > equity}:
+        rows = self.state.leader_rows().values()
+        for coin in {row.coin for row in rows if any(sized > equity for _, sized in row.additions)}:
             with self.state.transaction():
                 before = self.state.net(coin)
                 self.state.fit_growth(coin, equity)
