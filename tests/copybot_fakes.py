@@ -12,7 +12,7 @@ from hypertape_copy.journal import Journal, PaperJournal
 from hypertape_copy.redact import Secret
 from hypertape_copy.risk import RiskGate
 from hypertape_copy.signing import Signer, address_from_key
-from hypertape_copy.state import State, day_start
+from hypertape_copy.state import State, average_entry, day_start
 
 ACCOUNT = "0x" + "aa" * 20
 LEADER = "0x" + "bb" * 20
@@ -28,6 +28,7 @@ class World:
         self.mids = {"BTC": D(50000), "ETH": D(2000), "SOL": D(50)}
         self.meta = [("BTC", 5, 40), ("ETH", 4, 25), ("SOL", 2, 20)]
         self.positions = {ACCOUNT: {}, LEADER: {}, LEADER2: {}}
+        self.entries = {}  # average entry prices of the bot's account
         self.equity = {ACCOUNT: D(1000), LEADER: D(100_000), LEADER2: D(100_000)}
         self.spot = {}
         self.modes = {}
@@ -66,7 +67,11 @@ class World:
         }  # fmt: skip
         self.fills.append({**row, "cloid": cloid} if cloid else row)
 
-    def put(self, user, coin, size):
+    def put(self, user, coin, size, price=None):
+        if user == ACCOUNT:
+            held = self.positions[user].get(coin, D(0))
+            price = D(price or self.mids[coin])
+            self.entries[coin] = average_entry(held, self.entries.get(coin, D(0)), D(size) - held, price)
         if D(size):
             self.positions[user][coin] = D(size)
         else:
@@ -104,7 +109,8 @@ class World:
             {
                 "type": "oneWay",
                 "position": {
-                    "coin": coin, "szi": str(size), "entryPx": str(self.mids[coin]), "unrealizedPnl": "0.0",
+                    "coin": coin, "szi": str(size), "unrealizedPnl": "0.0",
+                    "entryPx": f"{self.entries[coin] if user == ACCOUNT else self.mids[coin]:.6g}",
                     "positionValue": str(abs(size) * self.mids[coin]),
                     "leverage": {"type": "isolated", "value": self.leverage.get(coin, 3)},
                 },
@@ -141,7 +147,10 @@ class World:
         return [row for row in self.funding if row["time"] >= body["startTime"]]
 
     def info_fundingHistory(self, user, body):
-        return [r for r in self.funding_rates.get(body["coin"], []) if r["time"] >= body["startTime"]]
+        hour = 3_600_000
+        hours = range(-(-body["startTime"] // hour) * hour, self.now + 1, hour)
+        rows = self.funding_rates.get(body["coin"], [{"time": at, "fundingRate": "0"} for at in hours])
+        return [row for row in rows if row["time"] >= body["startTime"]]
 
     def info_candleSnapshot(self, user, body):
         coin, at = body["req"]["coin"], day_start(self.now)
@@ -214,7 +223,7 @@ class Bot:
 
     def start(self):
         world, config = self.world, self.config
-        self.state = State(config.path.parent / "bot.sqlite", "test", world.clock)
+        self.state = State(config.path.parent / "bot.sqlite", f"test {config.path.parent}", world.clock)
         self.gate = RiskGate(config.limits, self.state)
         self.info = InfoClient("mainnet", world.post, WeightBudget(10**9))
         if self.live:

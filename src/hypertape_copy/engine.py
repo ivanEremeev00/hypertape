@@ -14,12 +14,12 @@ from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
 
-from .api import Account, ApiError, Asset, InfoClient
+from .api import CRITICAL, MANAGE, ROUTINE, Account, ApiError, Asset, InfoClient
 from .config import Config
 from .constants import MIN_NOTIONAL
 from .execution import Executor, Outcome
 from .feed import Feed
-from .journal import Journal
+from .journal import HOUR_MS, Journal
 from .preflight import Approval, LiveRefused, expiry_warning
 from .risk import Order, RiskGate, RiskRejected, View
 from .state import ZERO, LeaderRow, State, kill_file
@@ -27,7 +27,8 @@ from .state import ZERO, LeaderRow, State, kill_file
 log = logging.getLogger("hypertape_copy")
 
 STALE_MS = 60_000
-READ_MS = 2_000  # an order is planned on account data no older than this
+READ_MS = 3_000  # an order is planned on account data no older than this
+SEND_MS = 6_000  # and sent on data no older than this, counted from the start of the read
 SYNC_MS = 300_000  # read the fill history at least this often, even if nothing seems to have changed
 GAP_MS = 300_000  # after this long without a good read, a leader is treated as after a restart
 MIN_LEADER_EQUITY = Decimal(1000)
@@ -81,6 +82,12 @@ def advance(row: LeaderRow, szi: Decimal, scale: Decimal, allow_growth: bool, no
     return replace(row, target=target + (after - kept) * scale, changed_ms=now_ms)
 
 
+def grew(old: LeaderRow, new: LeaderRow) -> bool:
+    """Whether the copied part of a leader's position opened, increased or flipped."""
+    before, after = old.szi - old.baseline, new.szi - new.baseline
+    return abs(after) > abs(before) or before * after < 0
+
+
 class Engine:
     def __init__(
         self,
@@ -109,7 +116,7 @@ class Engine:
         self._entry_block: str | None = None  # an approval problem that stops entries
         self._own = Account(0, ZERO, ZERO, ZERO)
         self._view = View(ZERO, ZERO, {})
-        self._read = (0, False, False)  # time of the last account read, and whether it was full and verified
+        self._read = (0, False, False)  # start of the last account read, and whether it was full and verified
         self._synced_ms = 0
         self._leader_ms: dict[str, int] = {}  # snapshot time of the last good read of each leader
         self._blocked: dict[str, str] = {}  # leaders that may not open anything now
@@ -145,6 +152,8 @@ class Engine:
             self._say("hold", f"HOLD: {error}. No orders this pass")
             return
         self._unsay("hold")
+        if self.executor.refused:
+            return  # nothing can be signed. Leader changes stay unread, so a new agent can catch up on exits
         self._follow_leaders()
         for coin in self.state.owned():
             self._guarded(self._exit, coin)
@@ -164,8 +173,8 @@ class Engine:
     def _bot_orders_open(self) -> bool:
         """Cancel leftovers. Normally there are none, because orders are immediate-or-cancel."""
         try:
-            with self.info.urgent():
-                left = self.executor.cancel_open(self.assets)
+            with self.info.priority(CRITICAL):
+                left, unknown = self.executor.cancel_open(self.assets)
         except ApiError as error:
             self._say("orders", f"Cannot check for open bot orders ({error}). New entries wait")
             return True
@@ -173,7 +182,16 @@ class Engine:
             self._say("orders", f"ALERT: {left} bot orders are still open. New entries wait", logging.CRITICAL)
         else:
             self._unsay("orders")
+        if unknown:
+            self._say("unknown", f"ALERT: {self._unknown_orders(unknown)}", logging.CRITICAL)
         return left > 0
+
+    @staticmethod
+    def _unknown_orders(coins: list[str]) -> str:
+        return (
+            f"open orders in {', '.join(coins)} carry a HyperTape Copy ID, but are not in this bot's records. "
+            "The bot leaves them alone and opens nothing there. Check them, and cancel them yourself if needed"
+        )
 
     def shut_down(self, attempts: int = 20) -> None:
         """Kill switch: resolve what was sent, cancel what is open, and prove it by reading again."""
@@ -183,9 +201,9 @@ class Engine:
             if attempt:
                 self.sleep(3)
             try:
-                with self.info.urgent():
+                with self.info.priority(CRITICAL):
                     self._refresh_assets()
-                    left = self.executor.cancel_open(self.assets)
+                    left, unknown = self.executor.cancel_open(self.assets)
                     if self.state.pending():
                         self._refresh(full=True)
             except ApiError as error:
@@ -193,6 +211,9 @@ class Engine:
                 continue
             pending = sorted(self.state.pending())
             if not left and not pending:
+                if unknown:
+                    problem = self._unknown_orders(unknown)
+                    break  # only the user can clear this up
                 log.critical("ALERT: kill switch. No bot orders are open. Positions stay open")
                 raise Halted("kill switch")
             problem = f"{left} orders are still open" if left else f"unresolved orders in {', '.join(pending)}"
@@ -218,8 +239,9 @@ class Engine:
         try:
             approval = self.approvals()
         except LiveRefused as error:
-            self._entry_block = "the agent approval is missing or expired"
-            self._say("approval", f"ALERT: {error}", logging.CRITICAL)
+            self._entry_block = self.executor.refused = "the agent approval ended"
+            text = "This agent signs nothing more, exits included. Manage open positions by hand until a new agent runs"
+            self._say("approval", f"ALERT: {error}. {text}", logging.CRITICAL)
             return
         except ApiError as error:
             self._say("approval", f"Cannot read the approvals ({error}). The last known state stays in force")
@@ -235,15 +257,17 @@ class Engine:
         if warning:  # keyed by agent and threshold, so 14, 7 and 1 days each warn once per run
             self._say(f"expiry:{approval.agent}:{warning[0]}", f"ALERT: {warning[1]}")
 
-    def _refresh(self, full: bool = False, verify: bool = False) -> None:
+    def _refresh(self, full: bool = False, verify: bool = False, entry: bool = False) -> None:
         """Read prices and the account, book new fills and settle orders.
 
         full also reads the fill history when the position looks unchanged. A position closed and
         opened again by hand can have the same size. verify confirms the account mode, for sizing.
+        entry marks a read that only serves new entries, which may not use the reserved budget.
         """
         state = self.state
-        full = full or state.clock_ms() - self._synced_ms > SYNC_MS
-        with self.info.urgent():
+        started = state.clock_ms()
+        full = full or started - self._synced_ms > SYNC_MS
+        with self.info.priority(MANAGE if not entry and (state.owned() or state.pending()) else ROUTINE):
             mids = self.info.mids()
             own = self.executor.account(mids, verify)
             now = state.clock_ms()
@@ -253,24 +277,32 @@ class Engine:
                 raise ApiError("Account data is older than what was already used")
             self.journal.sync(own, self.assets, full)
             self.executor.settle(own, self.journal)
-        self._own, self._read = own, (now, full, verify)
+        self._own, self._read = own, (started, full, verify)
         self._synced_ms = now if full else self._synced_ms
         self._view = View(
             own.equity_low, own.notional, mids, {c: p.szi for c, p in own.positions.items()},
+            # Funding is due on the hour, so what was read before it does not describe the account after it.
+            min(started + SEND_MS, own.time_ms + STALE_MS, (now // HOUR_MS + 1) * HOUR_MS - 1),
             self.journal.complete, frozenset(self.journal.frozen),
         )  # fmt: skip
         self.gate.update_breaches(self._view)
 
     def _ready(self, coin: str, entry: bool) -> bool:
-        """Read everything again right before an order in a coin, unless that was just done."""
+        """Read everything again right before an order in a coin, unless that was just done.
+
+        The view then expires with the oldest data behind the order, that of its leaders included.
+        """
         now = self.state.clock_ms()
         read_ms, full, verified = self._read
-        if now - read_ms > READ_MS or not full or (entry and not verified):
-            self._refresh(full=True, verify=entry)
+        if now - read_ms > READ_MS or now > self._view.valid_until_ms or not full or (entry and not verified):
+            self._refresh(full=True, verify=entry, entry=entry)
             now = self.state.clock_ms()
         for row in self.state.contributors(coin):
-            if row.leader in self.config.all_leaders and now - self._leader_ms.get(row.leader, 0) > STALE_MS:
-                raise ApiError(f"the data of {row.leader} is too old by now")
+            if row.leader in self.config.all_leaders:
+                until = self._leader_ms.get(row.leader, 0) + STALE_MS
+                if now > until:
+                    raise ApiError(f"the data of {row.leader} is too old by now")
+                self._view = replace(self._view, valid_until_ms=min(self._view.valid_until_ms, until))
         return coin not in self._view.frozen and coin not in self.state.pending()
 
     # Leaders to targets
@@ -283,10 +315,12 @@ class Engine:
         leaders = self.config.all_leaders
         rows = self.state.leader_rows()
         before = {coin: self.state.net(coin) for coin in {row.coin for row in rows.values()}}
-        changed: list[LeaderRow] = []
-        for leader in leaders:
+        copied = {who for (who, _), row in rows.items() if row.target or row.changed_ms}
+        reads: list[tuple[str, Account, bool, int]] = []
+        for leader in sorted(leaders, key=lambda who: who not in copied):  # open positions come first
             try:
-                account = self._read_leader(leader, rows)
+                with self.info.priority(MANAGE if leader in copied else ROUTINE):
+                    account = self._read_leader(leader, rows)
             except ApiError as error:
                 self._blocked[leader] = f"HOLD ({error})"
                 self._held.add(leader)
@@ -303,7 +337,8 @@ class Engine:
             else:
                 self._unsay(leader)
             allow = not reason and (not resumed or self.config.copy_existing_on_start)
-            changed += self._leader_changes(leader, account, rows, len(leaders), allow, now)
+            reads.append((leader, account, allow, now))
+        changed = self._changes(reads, rows)
         with self.state.transaction():
             for row in changed:
                 self.state.save_leader_row(row)
@@ -317,13 +352,12 @@ class Engine:
 
     def _read_leader(self, leader: str, rows: dict[tuple[str, str], LeaderRow]) -> Account:
         account = self.info.account(leader)
-        known = {coin: row for (who, coin), row in rows.items() if who == leader}
-        grew = any(
-            abs(copied_size(p.szi, row.baseline)[0]) > abs(row.szi - row.baseline) or p.szi * row.szi < 0
-            for p, row in ((p, known.get(coin, LeaderRow(leader, coin))) for coin, p in account.positions.items())
-        )
-        if grew or account.equity_high <= 0:
-            account = self.info.account(leader, verify=True)  # equity matters now, so confirm the account mode
+        known = {coin: row.szi for (who, coin), row in rows.items() if who == leader}
+        if any(account.size(coin) != known.get(coin, ZERO) for coin in known.keys() | account.positions.keys()) or (
+            account.equity_high <= 0
+        ):
+            # Equity decides how much to copy, and whether an empty account is real. It depends on the account mode.
+            account = self.info.account(leader, verify=True)
         if abs(self.state.clock_ms() - account.time_ms) > STALE_MS:
             raise ApiError("data is stale")
         if account.equity_high <= 0:
@@ -344,18 +378,38 @@ class Engine:
             return self.feed.entry_block(leader) if self.feed else "the wallet feed is not configured"
         return None
 
+    def _changes(self, reads: list[tuple[str, Account, bool, int]], rows: dict[tuple[str, str], LeaderRow]):
+        """Turn the leader reads into new rows. Growth is sized only from an equity that was just confirmed."""
+        pairs = self._leader_changes(reads, rows)
+        if not any(grew(old, new) for old, new in pairs):
+            return [new for _, new in pairs]
+        try:
+            self._refresh(verify=True, entry=True)
+        except ApiError as error:
+            self._say("equity", f"Cannot confirm this account's equity ({error}). New entries wait, exits go on")
+            # A flip still closes the old side. All other growth is seen again next pass, as if it were new.
+            now = self.state.clock_ms()
+            flips = [(o, n) for o, n in pairs if (o.szi - o.baseline) * (n.szi - n.baseline) < 0]
+            return [new for old, new in pairs if not grew(old, new)] + [
+                advance(old, ZERO, ZERO, False, now) for old, _ in flips
+            ]
+        self._unsay("equity")
+        return [new for _, new in self._leader_changes(reads, rows)]
+
     def _leader_changes(
-        self, leader: str, account: Account, rows: dict[tuple[str, str], LeaderRow], leaders: int, allow: bool, now: int
-    ) -> list[LeaderRow]:
-        scale = max(self._own.equity_low, ZERO) * self.config.size_multiplier / leaders / account.equity_high
+        self, reads: list[tuple[str, Account, bool, int]], rows: dict[tuple[str, str], LeaderRow]
+    ) -> list[tuple[LeaderRow, LeaderRow]]:
         out = []
-        for coin in sorted({coin for who, coin in rows if who == leader} | account.positions.keys()):
-            asset = self.assets.get(coin)
-            usable = asset is not None and not asset.delisted and coin in self._view.mids
-            old = rows.get((leader, coin), LeaderRow(leader, coin))
-            new = advance(old, account.size(coin), scale, allow and usable, now)
-            if new != old:
-                out.append(new)
+        for leader, account, allow, now in reads:
+            share = self.config.size_multiplier / len(self.config.all_leaders)
+            scale = max(self._own.equity_low, ZERO) * share / account.equity_high
+            for coin in sorted({coin for who, coin in rows if who == leader} | account.positions.keys()):
+                asset = self.assets.get(coin)
+                usable = asset is not None and not asset.delisted and coin in self._view.mids
+                old = rows.get((leader, coin), LeaderRow(leader, coin))
+                new = advance(old, account.size(coin), scale, allow and usable, now)
+                if new != old:
+                    out.append((old, new))
         return out
 
     def _cap(self, coin: str, before: Decimal) -> None:
@@ -462,17 +516,21 @@ class Engine:
         return Order(coin, target > 0, size, price, False), asset
 
     def _enter(self, coin: str) -> None:
-        if not self._plan_entry(coin) or not self._ready(coin, entry=True):
+        if not self._plan_entry(coin):
             return
-        plan = self._plan_entry(coin)
-        if not plan:
-            return
-        order, asset = plan
         if any(o.get("coin") == coin for o in self.executor.open_orders()):
             self._say(f"enter:{coin}", f"Skipping the {coin} entry: the account has its own open orders in this coin")
             self.state.shrink_target(coin, self.state.owned_size(coin))
             return
-        if not self._own.size(coin) and coin not in self._leverage_set:
+        for _ in range(2):  # every slow request comes before the read and the plan that the order is based on
+            if not self._ready(coin, entry=True):
+                return
+            plan = self._plan_entry(coin)
+            if not plan:
+                return
+            order, asset = plan
+            if self._own.size(coin) or coin in self._leverage_set:
+                break
             try:
                 self.executor.prepare_entry(order, self._view, asset)
             except RiskRejected as error:
@@ -483,6 +541,7 @@ class Engine:
                 self._entry_after[coin] = self.state.clock_ms() + ENTRY_COOLDOWN_MS
                 return
             self._leverage_set.add(coin)
+            self._read = (0, False, False)
         outcome = self._place(order, asset)
         if outcome:
             self._leverage_set.discard(coin)

@@ -32,6 +32,7 @@ class View:
     account_notional: Decimal
     mids: dict[str, Decimal]
     sizes: dict[str, Decimal] = field(default_factory=dict)  # actual account positions
+    valid_until_ms: int = 0  # when this data gets too old to trade on. Zero means it already is
     complete: bool = True  # today's PnL is fully known
     frozen: frozenset[str] = frozenset()  # coins whose history does not add up yet
 
@@ -95,6 +96,11 @@ class RiskGate:
         if kill_file().exists() and not (allow_killed and reduce_only):
             raise RiskRejected("the kill switch is on")
 
+    def check_fresh(self, view: View) -> None:
+        """Time passes while the network answers. Executors ask again immediately before sending."""
+        if self.state.clock_ms() > view.valid_until_ms:
+            raise RiskRejected("the data behind this order is too old by now")
+
     def check(self, order: Order, view: View, allow_killed: bool = False) -> None:
         """Raise RiskRejected unless the order passes every limit."""
         limits, state = self.limits, self.state
@@ -104,6 +110,7 @@ class RiskGate:
                 raise RiskRejected(reason)
 
         self.check_switch(order.reduce_only, allow_killed)
+        self.check_fresh(view)
         mid = view.mids.get(order.coin)
         require(mid is not None and mid > 0, "no current price")
         require(order.size > 0 and order.limit_px > 0, "size and price must be positive")

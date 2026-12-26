@@ -17,9 +17,11 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
+from .config import write_private
+
 ZERO = Decimal(0)
 DAY_MS = 86_400_000
-VERSION = 2
+VERSION = 3
 # Client order IDs start with "HTPC". The bot can recognize its own orders even without its database.
 CLOID_PREFIX = "0x48545043"
 # Fixed per OS user. It is not configurable, so another config cannot start with a clean loss history.
@@ -28,7 +30,7 @@ DATA_DIR = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local" / "state" / "hypert
 SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE owned (coin TEXT PRIMARY KEY, szi TEXT NOT NULL, entry_px TEXT NOT NULL);
-CREATE TABLE account_positions (coin TEXT PRIMARY KEY, szi TEXT NOT NULL);
+CREATE TABLE account_positions (coin TEXT PRIMARY KEY, szi TEXT NOT NULL, entry_px TEXT NOT NULL);
 CREATE TABLE coin_factors (coin TEXT PRIMARY KEY, factor TEXT NOT NULL);
 CREATE TABLE leader_positions (
   leader TEXT NOT NULL, coin TEXT NOT NULL, szi TEXT NOT NULL, baseline TEXT NOT NULL,
@@ -132,10 +134,24 @@ def day_start(now_ms: int) -> int:
     return now_ms // DAY_MS * DAY_MS
 
 
+def average_entry(size: Decimal, entry_px: Decimal, change: Decimal, px: Decimal) -> Decimal:
+    """Hyperliquid's average entry price: it moves when a position grows and stays when it shrinks."""
+    after = size + change
+    if not after:
+        return ZERO
+    if size * after <= 0:
+        return px
+    return (entry_px * size + px * change) / after if abs(after) > abs(size) else entry_px
+
+
 class State:
     def __init__(self, path: Path, identity: str = "", clock_ms=lambda: time.time_ns() // 1_000_000):
         self.path = path
         self.clock_ms = clock_ms
+        self._unsaved = False
+        name = hashlib.sha256(identity.encode()).hexdigest()[:32]
+        self.checkpoint = DATA_DIR / "checkpoints" / f"{name}.json" if identity else None
+        saved = self._read_checkpoint()  # before the database, which a running bot always writes first
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         self.db = sqlite3.connect(path, timeout=30, isolation_level=None)
@@ -154,6 +170,35 @@ class State:
         if identity and self.get("identity") != identity:
             self.close()
             raise StateError(f"{path} belongs to another account")
+        if saved and (saved.get("state_id") != self.get("state_id") or saved.get("revision", 0) > self.revision()):
+            if saved.get("revision") != 0:
+                self.put("lost", "the trading history was deleted, replaced or restored from an older copy")
+            saved = None
+        if saved is None:
+            self._write_checkpoint()
+
+    # A small file outside the database. It shows when the database was deleted or rolled back.
+
+    def revision(self) -> int:
+        """Grows with every order and every booked fill."""
+        query = "SELECT (SELECT COALESCE(MAX(seq), 0) FROM fills) + (SELECT COUNT(*) FROM intents)"
+        return self.db.execute(query).fetchone()[0]
+
+    def _read_checkpoint(self) -> dict | None:
+        if self.checkpoint is None:
+            return None
+        try:
+            saved = json.loads(self.checkpoint.read_text(encoding="utf-8"))
+            return {"state_id": str(saved["state_id"]), "revision": int(saved["revision"])}
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError):
+            return {"state_id": "unreadable"}
+
+    def _write_checkpoint(self) -> None:
+        if self.checkpoint is not None:
+            data = {"state_id": self.get("state_id"), "revision": self.revision()}
+            write_private(self.checkpoint, json.dumps(data), replace=True)
 
     def close(self) -> None:
         self.db.close()
@@ -170,6 +215,9 @@ class State:
             self.db.execute("ROLLBACK")
             raise
         self.db.execute("COMMIT")
+        if self._unsaved:  # after the commit, so a crash in between leaves the database ahead, never behind
+            self._unsaved = False
+            self._write_checkpoint()
 
     def get(self, key: str, default: str | None = None) -> str | None:
         row = self.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
@@ -208,9 +256,14 @@ class State:
         """Account position per coin after the last booked fill, manual trades included."""
         return {r["coin"]: Decimal(r["szi"]) for r in self.db.execute("SELECT * FROM account_positions")}
 
-    def set_account_size(self, coin: str, size: Decimal) -> None:
+    def account_entries(self) -> dict[str, Decimal]:
+        """Average entry price of the whole account position, as the booked fills imply it."""
+        return {r["coin"]: Decimal(r["entry_px"]) for r in self.db.execute("SELECT * FROM account_positions")}
+
+    def set_account_size(self, coin: str, size: Decimal, entry_px: Decimal) -> None:
         if size:
-            self.db.execute("INSERT OR REPLACE INTO account_positions VALUES (?, ?)", (coin, str(size)))
+            values = (coin, str(size), str(entry_px))
+            self.db.execute("INSERT OR REPLACE INTO account_positions VALUES (?, ?, ?)", values)
         else:
             self.db.execute("DELETE FROM account_positions WHERE coin = ?", (coin,))
 
@@ -231,14 +284,7 @@ class State:
             if old.szi * bot_change < 0:
                 closed = min(abs(bot_change), abs(old.szi)) * (1 if old.szi > 0 else -1)
             realized = closed * (px - old.entry_px)
-            if new == 0:
-                entry = ZERO
-            elif old.szi * new <= 0:
-                entry = px
-            elif abs(new) > abs(old.szi):
-                entry = (old.entry_px * old.szi + px * bot_change) / new
-            else:
-                entry = old.entry_px
+            entry = average_entry(old.szi, old.entry_px, bot_change, px)
             self._add("realized", realized)
             self._add("fees", bot_fee)
             if time_ms < int(self.get("day_ms", "0")):
@@ -247,7 +293,9 @@ class State:
                 self.db.execute("INSERT OR REPLACE INTO owned VALUES (?, ?, ?)", (coin, str(new), str(entry)))
             else:
                 self.db.execute("DELETE FROM owned WHERE coin = ?", (coin,))
-            self.set_account_size(coin, account_after)
+            before = self.account_entries().get(coin, ZERO)
+            self.set_account_size(coin, account_after, average_entry(account_after - change, before, change, px))
+            self._unsaved = True
             seq = self.db.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM fills").fetchone()[0]
             row = (key, seq, coin, time_ms, *map(str, (px, change, bot_change, bot_fee, new, account_after)), cloid)
             self.db.execute("INSERT INTO fills VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
@@ -289,6 +337,18 @@ class State:
     def day_is_current(self) -> bool:
         return self.get("day_ms") == str(day_start(self.clock_ms()))
 
+    def lose_history(self) -> None:
+        """Part of the bot's past is missing. Entries stay off until the user accepts that, and all of today."""
+        with self.transaction():
+            now = self.clock_ms()
+            self.put("lost", "")
+            self.put("lost_ms", now)
+            self.put("lost_open", 1)
+            self.put("lost_day", day_start(now))
+
+    def history_lost_today(self) -> bool:
+        return self.get("lost_day") == str(day_start(self.clock_ms()))
+
     def open_day(self, day_ms: int, value: Decimal) -> None:
         """Set the value at 00:00 UTC, from which today's PnL is measured."""
         with self.transaction():
@@ -307,7 +367,9 @@ class State:
             return value - self._number("day_value")
 
     def daily_pnl(self) -> Decimal | None:
-        """Today's PnL as of the last mark, or None before today's first pass."""
+        """Today's PnL as of the last mark, or None if it is not known."""
+        if self.history_lost_today():
+            return None
         return self._number("last_value") - self._number("day_value") if self.day_is_current() else None
 
     # Halt latch
@@ -407,7 +469,8 @@ class State:
                 (cloid, seq, coin, is_buy, str(size), str(limit_px), reduce_only, now, now + ttl_ms),
             )
             self.count_action()
-            return self.intent(cloid)
+            self._unsaved = True
+        return self.intent(cloid)
 
     def cloid(self, coin: str, seq: int, is_buy: bool, size: Decimal, reduce_only: bool, created_ms: int) -> str:
         parts = [self.get("state_id"), coin, seq, is_buy, f"{size.normalize():f}", reduce_only, created_ms]

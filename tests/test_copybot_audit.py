@@ -15,14 +15,14 @@ import pytest
 
 from copybot_fakes import ACCOUNT, AGENT, AGENT_KEY, LEADER, LEADER2, Bot, World
 from hypertape_copy import state as state_module
-from hypertape_copy.api import ApiError, InfoClient, WeightBudget
+from hypertape_copy.api import CRITICAL, MANAGE, ApiError, InfoClient, WeightBudget
 from hypertape_copy.config import ConfigError, load_config
 from hypertape_copy.constants import BUILDER_ADDRESS
 from hypertape_copy.engine import Halted, flatten
-from hypertape_copy.journal import SETTLE_MS, UnknownBotTrades
+from hypertape_copy.journal import SETTLE_MS
 from hypertape_copy.keys import KeyRefused, SignerHistory, read_private
 from hypertape_copy.risk import RiskRejected
-from hypertape_copy.state import CLOID_PREFIX, State, kill_file
+from hypertape_copy.state import State, kill_file
 from hypertape_copy.ws import LeaderStream
 
 DAY = 86_400_000
@@ -387,7 +387,8 @@ def test_b06_the_own_mode_is_confirmed_too(live, world):
     live.tick()
     assert not world.order_actions()
     live.tick(2)
-    assert live.owned() <= D("0.0016")
+    assert live.state.target("BTC") == D("0.00016")  # sized from $100, not from the $1,000 read before
+    assert live.owned() == 0  # and $8 is too small to trade
 
 
 @pytest.mark.parametrize("case", ["portfolio", "no-usdc", "debt"])
@@ -503,7 +504,7 @@ def test_b08_kill_after_the_intent_was_saved_stops_the_order(live, world, monkey
 
 def test_b08_a_failed_cancel_is_reported_as_failure(live, world, monkeypatch):
     open_btc(live)
-    stuck = {"coin": "BTC", "cloid": CLOID_PREFIX + "0" * 24}
+    stuck = {"coin": "BTC", "cloid": next(iter(world.orders))}
     world.open_orders = [stuck]
     exchange = world.exchange
 
@@ -751,13 +752,17 @@ def test_h06_a_reset_or_restored_history_is_detected_until_the_next_day(live, wo
     if how == "old-copy":
         old.rename(path)
     live.start()
-    for _ in range(2):  # trying again does not help
-        with pytest.raises(UnknownBotTrades, match="no record"):
-            live.tick()
-    assert len(world.order_actions()) == 1
+    live.tick()
+    assert live.state.halt_reason() == "lost_history" and live.state.daily_pnl() is None
+    live.state.put("lost_open", "")
+    live.state.clear_halt()  # what resume --accept-lost-history does
+    world.set(LEADER, "ETH", "4")
+    live.tick()
+    assert len(world.order_actions()) == 1 and not live.journal.complete  # today stays unknown
     world.step(DAY)
     live.restart()
     live.tick(2)
+    assert live.journal.complete and live.state.halt_reason() is None
     assert live.owned() == 0 and world.positions[ACCOUNT]["BTC"] == D("0.0016")  # left alone as manual
 
 
@@ -770,7 +775,7 @@ def test_h07_a_reconnect_checks_open_orders_and_fills_again(live, world):
     world.on_post = lambda body: kinds.append(body.get("type"))
     live.tick()
     assert "frontendOpenOrders" not in kinds and "userFillsByTime" not in kinds
-    world.open_orders = [{"coin": "BTC", "cloid": CLOID_PREFIX + "0" * 24}]
+    world.open_orders = [{"coin": "BTC", "cloid": next(iter(world.orders))}]
     live.engine.recheck = True  # what the stream's connected callback asks for
     live.tick()
     assert "frontendOpenOrders" in kinds and "userFillsByTime" in kinds and world.open_orders == []
@@ -815,14 +820,19 @@ def test_h07_ten_unified_leaders_fit_the_budget(world, tmp_path, caplog):
 
 def test_h07_routine_reads_leave_room_for_exits_and_everything_is_counted(world):
     now = [0.0]
-    budget = WeightBudget(100, 40, lambda: now[0])
+    budget = WeightBudget(120, 60, lambda: now[0], critical=20)
     info = InfoClient("mainnet", world.post, budget)
     for _ in range(3):
         info.query("meta")
     with pytest.raises(ApiError, match="budget"):
         info.query("meta")
-    with info.urgent():
-        info.query("meta")
+    for level in (MANAGE, CRITICAL):
+        with info.priority(level):
+            while budget.used() < budget.limits[level]:
+                info.query("meta")
+            with pytest.raises(ApiError, match="budget"):
+                info.query("meta")
+    assert budget.used() == 120
     now[0] = 61
     world.fills = [{"tid": i, "oid": 1, "time": world.now} for i in range(100)]
     info.fills_since(ACCOUNT, 0)

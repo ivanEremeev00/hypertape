@@ -12,23 +12,25 @@ from decimal import Decimal
 from pathlib import Path
 
 from . import __version__, state
-from .api import ApiError, InfoClient, http_json, to_decimal
+from .api import CRITICAL, ApiError, InfoClient, http_json, to_decimal
 from .config import (
     DEFAULT_CONFIG,
     Config,
     ConfigError,
     load_config,
     parse_address,
+    parse_config,
     permissions_warning,
+    read_config,
     render_config,
-    replace_agent_address,
+    with_agent,
     write_private,
 )
 from .constants import API_URLS, BUILDER_ADDRESS, COPYABLE_STYLES, FEED_URL, WS_URLS
 from .engine import Engine, Halted, flatten
 from .execution import DryRunExecutor, LiveExecutor
 from .feed import Feed, parse_feed
-from .journal import Journal, PaperJournal, UnknownBotTrades
+from .journal import Journal, PaperJournal
 from .keys import SignerHistory, load_agent_key, read_private
 from .preflight import (
     FEE,
@@ -45,6 +47,10 @@ from .state import AlreadyRunning, State, StateError, file_lock, kill_file
 log = logging.getLogger("hypertape_copy")
 RISK_NOTE = "You can lose money. Past performance proves nothing. This is not financial advice."
 MAX_FAILURES = 10
+ISOLATION = (
+    "Use an account that only this bot trades. Hyperliquid merges all trades of an account into one position per coin, "
+    "so the bot cannot always tell a trade made by hand from its own. In a shared account it may close the wrong one."
+)
 
 
 def now_ms() -> int:
@@ -62,6 +68,8 @@ def banner(config: Config, live: bool) -> None:
     say(disclosure(config))
     if not live:
         say("Dry-run PnL includes this fee and Hyperliquid's taker fee.")
+    else:
+        say(ISOLATION)
     say(RISK_NOTE)
 
 
@@ -89,8 +97,9 @@ def load(args) -> Config:
 def require_live(config: Config) -> None:
     if not config.account_address:
         raise LiveRefused("Set account_address in the config to the public address of your trading account")
-    if config.path.stat().st_mode & 0o022:
-        raise ConfigError(f"Other users can change {config.path}. Run: chmod 600 {config.path}")
+    warning = permissions_warning(config.path)
+    if warning:
+        raise ConfigError(f"Live trading needs a private config. {warning}")
 
 
 def build(config: Config, db: State, live: bool, exits_only: bool = False) -> Engine:
@@ -104,7 +113,7 @@ def build(config: Config, db: State, live: bool, exits_only: bool = False) -> En
     from .signing import Signer
 
     key, _ = load_agent_key(config)
-    with info.urgent():
+    with info.priority(CRITICAL):
         approval = check_approvals(config, info, now_ms(), live=True)
     if not approval.builder_ok and not exits_only:
         if not db.owned() and not db.pending():
@@ -124,16 +133,20 @@ def cmd_init(args) -> int:
     key = generate_key()
     agent = address_from_key(key)
     if args.rotate_agent:
+        old = load_config(args.config)
+        with file_lock(account_name(old, bool(old.account_address))):
+            text = read_config(args.config)
+            old = parse_config(text, args.config)
+            # A new file, never the configured one: that path may hold a key that is still needed elsewhere.
+            key_file = args.config.parent / f"agent-{agent[2:10]}.key"
+            text = with_agent(text, args.config, agent, key_file)
+            write_private(key_file, key.reveal() + "\n")
+            write_private(args.config, text, replace=True)
+            if old.agent_address:
+                SignerHistory(old.network).retire(old.agent_address, "it was replaced")
         config = load_config(args.config)
-        with file_lock(account_name(config, bool(config.account_address))):
-            if config.agent_address:
-                SignerHistory(config.network).retire(config.agent_address, "it was replaced")
-            write_private(config.agent_key_file, key.reveal() + "\n", replace=True)
-            replace_agent_address(args.config, agent)
-        config = load_config(args.config)
-        say(
-            f"Replaced the agent key in {config.agent_key_file}. The old key is gone. Approve the new agent to continue."
-        )
+        say(f"Created a new agent key in {key_file} and switched the config to it.")
+        say(f"The old key file {old.agent_key_file} was not touched. This bot will not use its agent again.")
     else:
         account = parse_address(args.account, "--account") if args.account else None
         leaders = tuple(parse_address(item, "--leader") for item in args.leader)
@@ -151,7 +164,7 @@ def cmd_init(args) -> int:
         say(f"Created {args.config} in dry-run mode, and a new agent key in {key_file} (both mode 600).")
     say(f"Agent address: {agent}")
     say("The agent can trade for your account. It cannot withdraw. Your main wallet key is never needed.")
-    say("Use a separate account for the bot. It cannot fully protect trades that you make by hand in the same account.")
+    say(ISOLATION)
     say()
     say(disclosure(config))
     say()
@@ -220,8 +233,6 @@ def run_loop(config: Config, engine: Engine, once: bool = False) -> int:
             except Halted as reason:
                 say(f"Stopped: {reason}. Positions stay open. Next: hypertape-copy flatten --confirm, or resume")
                 return 0 if reason.clean else 1
-            except UnknownBotTrades:
-                raise
             except Exception:
                 failures += 1
                 log.exception("Unexpected error. No further orders this pass")
@@ -365,6 +376,20 @@ def cmd_resume(args) -> int:
             if args.release:
                 with file_lock(account_name(config, live)):
                     _release(config, db, args.release)
+            if live and (db.get("lost") or db.get("lost_open")):
+                if not args.accept_lost_history:
+                    raise StateError(
+                        "Part of this bot's trading history is missing, so it cannot tell which open positions are its own. "
+                        "Restore the original file, or check your account and run: "
+                        "hypertape-copy resume --accept-lost-history"
+                    )
+                if db.get("lost"):
+                    db.lose_history()
+                db.put("lost_open", "")
+                say(
+                    "Accepted. Positions that are not in the remaining history are yours to manage. "
+                    "Today's loss stays unknown, so new entries start after 00:00 UTC."
+                )
             pnl = db.daily_pnl()
             if pnl is not None and pnl <= -config.limits.max_daily_loss_usd:
                 raise StateError(
@@ -418,7 +443,7 @@ def cmd_flatten(args) -> int:
                 db.close()
     except AlreadyRunning:
         raise StateError("The bot is running. Stop it first with: hypertape-copy kill") from None
-    say("All bot-owned positions are closed. Manual positions were not touched.")
+    say("All bot-owned positions are closed. That rests on the account's fill history. Check your account.")
     return 0
 
 
@@ -508,6 +533,10 @@ def parser() -> argparse.ArgumentParser:
     kill.add_argument("--wait", type=int, default=90, help="seconds to wait for a running bot to stop (default 90)")
     resume = command("resume", cmd_resume, "Clear the kill switch and any halt")
     resume.add_argument("--release", metavar="COIN", help="also stop managing one coin. Its position becomes manual")
+    resume.add_argument(
+        "--accept-lost-history", action="store_true",
+        help="continue although the trading history was lost. Unknown positions become manual",
+    )  # fmt: skip
     close = command("flatten", cmd_flatten, "Close all bot-owned positions with reduce-only orders")
     close.add_argument("--confirm", action="store_true")
     command("feed", cmd_feed, "List copyable wallets from the public feed")

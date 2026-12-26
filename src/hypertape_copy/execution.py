@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from .api import Account, ApiError, Asset, InfoClient, Position, http_json, to_decimal, wire
+from .api import CRITICAL, Account, ApiError, Asset, InfoClient, Position, http_json, to_decimal, wire
 from .config import Config
 from .constants import API_URLS, BUILDER_ADDRESS, BUILDER_FEE_TENTHS_BP
 from .journal import CLOCK_SLACK_MS, SETTLE_MS, Journal, paper_fee
@@ -17,6 +17,19 @@ from .state import CLOID_PREFIX, ZERO, Intent, State
 log = logging.getLogger("hypertape_copy")
 ORDER_TTL_MS = 15_000
 RESOLVE_GRACE_MS = 10_000
+# https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint, "Query order status"
+RESTING = {"open", "triggered"}
+CANCELED = {
+    "canceled", "marginCanceled", "vaultWithdrawalCanceled", "openInterestCapCanceled", "selfTradeCanceled",
+    "reduceOnlyCanceled", "siblingFilledCanceled", "delistedCanceled", "liquidatedCanceled", "scheduledCancel",
+}  # fmt: skip
+REJECTED = {
+    "rejected", "tickRejected", "minTradeNtlRejected", "perpMarginRejected", "reduceOnlyRejected", "badAloPxRejected",
+    "iocCancelRejected", "badTriggerPxRejected", "marketOrderNoLiquidityRejected",
+    "positionIncreaseAtOpenInterestCapRejected", "positionFlipAtOpenInterestCapRejected",
+    "tooAggressiveAtOpenInterestCapRejected", "openInterestIncreaseRejected", "insufficientSpotBalanceRejected",
+    "oracleRejected", "perpMaxPositionRejected",
+}  # fmt: skip
 CONFIRM_MS = 5_000  # an order counts as never executed only after two checks this far apart
 
 
@@ -38,6 +51,7 @@ class Executor:
         self.state = state
         self.gate = gate
         self.builder_ok = True
+        self.refused: str | None = None  # why this agent may never sign again
 
     def place(self, order: Order, view: View, asset: Asset, allow_killed: bool = False) -> Outcome:
         self.gate.check(order, view, allow_killed)
@@ -77,9 +91,12 @@ class Executor:
     def open_orders(self) -> list[dict]:
         return []
 
-    def cancel_open(self, assets: dict[str, Asset]) -> int:
-        """Cancel resting orders of this bot. Return how many are still open afterwards."""
-        return 0
+    def cancel_open(self, assets: dict[str, Asset]) -> tuple[int, list[str]]:
+        """Cancel resting orders of this bot. Return how many are still open afterwards.
+
+        The coins listed next to it hold orders that look like the bot's but are not in its records.
+        """
+        return 0, []
 
     def prepare_entry(self, order: Order, view: View, asset: Asset) -> None:
         """Apply the leverage setting before the first entry in a coin."""
@@ -143,6 +160,8 @@ class LiveExecutor(Executor):
         self._unseen: dict[str, int] = {}  # when an order was first found to be unknown to the exchange
 
     def _exchange(self, action: dict, expires_ms: int | None = None) -> dict:
+        if self.refused:
+            raise ApiError(f"signing is off: {self.refused}")
         self.info.budget.charge(1)
         answer = self._post(self._url, self.signer.request(action, expires_ms))
         if not isinstance(answer, dict) or answer.get("status") not in ("ok", "err"):
@@ -150,6 +169,8 @@ class LiveExecutor(Executor):
         return answer
 
     def _send(self, intent: Intent, asset: Asset, view: View, allow_killed: bool) -> Outcome:
+        if self.refused:
+            return Outcome("rejected", note=f"not sent, {self.refused}")
         if not intent.reduce_only and not self.builder_ok:
             return Outcome("rejected", note="the builder fee is not approved")
         action: dict = {
@@ -171,6 +192,7 @@ class LiveExecutor(Executor):
             action["builder"] = {"b": BUILDER_ADDRESS.lower(), "f": BUILDER_FEE_TENTHS_BP}
         try:
             self.gate.check_switch(intent.reduce_only, allow_killed)
+            self.gate.check_fresh(view)
         except RiskRejected as error:
             return Outcome("rejected", note=f"not sent, {error}")
         try:
@@ -239,7 +261,8 @@ class LiveExecutor(Executor):
     def _look_up(self, intent: Intent, own: Account, journal: Journal) -> None:
         """Find out what happened to an order with an unknown outcome. Never resend blindly."""
         now = self.state.clock_ms()
-        answer = self.info.order_status(self.user, intent.cloid)
+        with self.info.priority(CRITICAL):
+            answer = self.info.order_status(self.user, intent.cloid)
         if answer.get("status") == "unknownOid":
             # expiresAfter rules out a late acceptance, but not an earlier fill that is not listed yet.
             # So account, fills and status must all agree, twice, on data from after the expiry.
@@ -250,6 +273,8 @@ class LiveExecutor(Executor):
                 self.state.expect(intent.cloid, intent.filled)
             return
         self._unseen.pop(intent.cloid, None)
+        if answer.get("status") != "order":
+            raise ApiError("Unexpected orderStatus response")
         try:
             order, status = answer["order"]["order"], str(answer["order"]["status"])
             size, left = to_decimal(order["origSz"]), to_decimal(order["sz"])
@@ -261,26 +286,45 @@ class LiveExecutor(Executor):
             raise ApiError("Unexpected orderStatus response") from None
         if not same or not on_time:
             self._contradiction(intent, "the order stored under its ID is a different one")
-        elif status not in ("open", "triggered"):
+        elif status in RESTING:
+            return
+        elif (
+            (status == "filled" and 0 <= left < size)
+            or (status in CANCELED and 0 <= left <= size)
+            or (status in REJECTED and left == size)
+        ):
             self._expect(intent, size - left)
+        else:  # guessing "not filled" here could buy the same thing twice
+            self._contradiction(intent, f"status {status[:40]!r} does not fit {size - left} of {size} filled")
 
     def open_orders(self) -> list[dict]:
         return self.info.open_orders(self.user)
 
-    def cancel_open(self, assets: dict[str, Asset]) -> int:
-        """Cancel resting orders that this bot placed. The user's own orders are never touched."""
+    def cancel_open(self, assets: dict[str, Asset]) -> tuple[int, list[str]]:
+        """Cancel resting orders that are in this bot's records. Nobody else's order is touched.
 
-        def ours() -> list[dict]:
-            return [o for o in self.open_orders() if str(o.get("cloid")).startswith(CLOID_PREFIX)]
+        The ID prefix alone proves nothing: every installation of this bot uses it.
+        """
 
-        found = ours()
+        def split() -> tuple[list[dict], list[str]]:
+            ours, unknown = [], set()
+            for order in self.open_orders():
+                intent = self.state.intent(order.get("cloid"))
+                if intent and intent.coin == order.get("coin"):
+                    ours.append(order)
+                elif str(order.get("cloid")).startswith(CLOID_PREFIX):
+                    unknown.add(str(order.get("coin")))
+            return ours, sorted(unknown)
+
+        found, unknown = split()
         cancels = [{"asset": assets[o["coin"]].index, "cloid": o["cloid"]} for o in found if o.get("coin") in assets]
         if not cancels:
-            return len(found)
+            return len(found), unknown
         answer = self._exchange({"type": "cancelByCloid", "cancels": cancels})
         if answer["status"] != "ok":
             log.warning("Cancel refused: %s", answer.get("response"))
-        return len(ours())  # the open orders themselves are the only proof
+        found, unknown = split()  # the open orders themselves are the only proof
+        return len(found), unknown
 
     def prepare_entry(self, order: Order, view: View, asset: Asset) -> None:
         # Isolated margin keeps a loss in a copied position away from the user's other margin.
@@ -289,6 +333,7 @@ class LiveExecutor(Executor):
         leverage = max(1, min(math.floor(self.config.limits.max_leverage), asset.max_leverage))
         action = {"type": "updateLeverage", "asset": asset.index, "isCross": False, "leverage": leverage}
         self.gate.check_switch()
+        self.gate.check_fresh(view)
         answer = self._exchange(action, self.state.clock_ms() + ORDER_TTL_MS)
         if answer["status"] != "ok":
             raise ApiError(f"Leverage update refused: {answer.get('response')}")

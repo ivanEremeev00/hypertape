@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-KFwAR7oiGelIJn7Oi+jnmIWFqcR2GLWSqox5qWePRMA='; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://api.hyperliquid.xyz https://api.hyperliquid-testnet.xyz; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ZyxDEYgILr9dh/1OAdIzovUo/uHA4/m3mlrSeTuSj+s='; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://api.hyperliquid.xyz https://api.hyperliquid-testnet.xyz; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#0b0f17">
   <meta name="robots" content="noindex">
@@ -119,7 +119,7 @@
 
     <section aria-labelledby="agent-title">
       <div class="head"><h2 id="agent-title">Step 1. Approve the agent</h2><span class="state" id="agent-state"></span></div>
-      <p>The agent can place and cancel orders. It has no withdrawal rights.</p>
+      <p>The agent can place and cancel orders. It has no withdrawal rights. Each agent can be approved only once. To renew, create a new one with <code>hypertape-copy init --rotate-agent</code>.</p>
       <div>
         <label for="agent">Agent address printed by <code>hypertape-copy init</code></label>
         <input id="agent" type="text" spellcheck="false" autocomplete="off" placeholder="0x…">
@@ -234,9 +234,25 @@ const API = { mainnet: "https://api.hyperliquid.xyz", testnet: "https://api.hype
 const $ = (id) => document.getElementById(id);
 const providers = new Map();
 let provider = null, account = null, confirmed = null, busy = false, lastNonce = 0;
+let known = null; // the agents that Hyperliquid lists, and for which account and network
+const submitted = new Set(); // agents whose approval left this page, whatever the answer was
 
 function say(text, tone = "") { $("message").textContent = text; $("message").className = tone; }
 function agent() { return $("agent").value.trim(); }
+function listed() { return known && known.who === account && known.network === $("network").value ? known.agents : null; }
+const approvalKey = (network, who, address) => `${network} ${who} ${address.toLowerCase()}`;
+
+// Approving an agent again would change its expiry. The bot then retires it for good, open positions or not.
+function agentStatus() {
+  if (!account) return { text: "" };
+  if (!listed()) return { text: "Approval not known yet" };
+  if (!isAddress(agent())) return { text: "" };
+  const found = listed().find((item) => item.address.toLowerCase() === agent().toLowerCase());
+  if (found && found.validUntil > Date.now()) return { done: true, text: `Approved until ${new Date(found.validUntil).toISOString().slice(0, 10)}` };
+  if (found) return { text: "Expired. Create a new agent" };
+  if (submitted.has(approvalKey($("network").value, account, agent()))) return { text: "Already sent" };
+  return { open: true, text: "Not approved yet" };
+}
 
 function render() {
   const framed = window.top !== window.self;
@@ -249,7 +265,9 @@ function render() {
   $("verify-network").textContent = NETWORK_NAME[$("network").value];
   $("api-link").textContent = APP[$("network").value];
   $("api-link").href = `https://${APP[$("network").value]}/API`;
-  $("approve-agent").disabled = !(ready && isAddress(agent()) && $("confirm").checked && confirmed === agent());
+  const status = agentStatus();
+  mark("agent-state", status.done, status.text);
+  $("approve-agent").disabled = !(ready && status.open && isAddress(agent()) && $("confirm").checked && confirmed === agent());
   $("approve-builder").disabled = $("revoke-builder").disabled = !ready;
   $("account-row").hidden = !account;
   $("account").textContent = account || "";
@@ -266,21 +284,30 @@ async function post(network, path, body) {
 
 function mark(id, done, text) { $(id).textContent = text; $(id).className = done ? "state done" : "state"; }
 
+async function readAgents(network, who) {
+  const agents = await post(network, "/info", { type: "extraAgents", user: who });
+  if (!Array.isArray(agents) || !agents.every((item) => item && isAddress(item.address) && Number.isFinite(item.validUntil))) throw new Error("Hyperliquid sent an unexpected answer. Try again in a minute.");
+  return agents;
+}
+
 async function refresh() {
-  mark("agent-state", false, ""); mark("builder-state", false, "");
+  mark("builder-state", false, "");
   if (!account) return;
   const who = account, network = $("network").value;
   try {
     const [agents, fee] = await Promise.all([
-      post(network, "/info", { type: "extraAgents", user: who }),
+      readAgents(network, who),
       post(network, "/info", { type: "maxBuilderFee", user: who, builder: BUILDER.toLowerCase() }),
     ]);
     if (who !== account || network !== $("network").value) return;
-    const found = agents.find((item) => item.address.toLowerCase() === agent().toLowerCase() && item.validUntil > Date.now());
-    mark("agent-state", found, found ? `Approved until ${new Date(found.validUntil).toISOString().slice(0, 10)}` : "Not approved yet");
+    known = { who, network, agents };
+    render();
     mark("builder-state", fee >= 30, fee >= 30 ? `Approved up to ${fee / 1000}%` : "Not approved yet");
   } catch (error) {
-    say(`Could not read the current approvals. ${error.message}`, "warn");
+    if (who !== account || network !== $("network").value) return;
+    known = null;
+    render();
+    say(`Could not read the current approvals. ${error.message} Then connect the wallet again.`, "warn");
   }
 }
 
@@ -321,7 +348,13 @@ async function submit(build, success, needsAgent = false) {
     return;
   }
   busy = true; render();
+  const key = needsAgent ? approvalKey(job.network, job.signer, job.agent) : null;
   try {
+    if (needsAgent) {
+      known = { who: job.signer, network: job.network, agents: await readAgents(job.network, job.signer) };
+      unchanged(job);
+      if (!agentStatus().open) throw new Error("This agent was approved before. Nothing was sent. Create a new agent with: hypertape-copy init --rotate-agent");
+    }
     say("Check the details in your wallet, then sign.");
     // Wallets require the signing domain to match their current chain. Hyperliquid accepts any chain here.
     const chainId = parseInt(await job.provider.request({ method: "eth_chainId" }), 16);
@@ -333,7 +366,9 @@ async function submit(build, success, needsAgent = false) {
     });
     unchanged(job);
     say("Sending to Hyperliquid…");
+    if (key) submitted.add(key);
     const answer = await post(job.network, "/exchange", { action, nonce, signature: splitSignature(signature), vaultAddress: null });
+    if (answer.status === "err") submitted.delete(key); // a clear refusal, so trying again is safe
     if (answer.status !== "ok") throw new Error(explain(String(answer.response)));
     say(success, "good");
   } catch (error) {

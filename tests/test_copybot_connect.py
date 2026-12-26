@@ -118,6 +118,7 @@ def test_disclosures():
 
 BROWSER = """
 const elements = {}, calls = [], sent = [];
+let agents = [], reply = { status: "ok" };
 class Element {
   constructor() { this.value = this.textContent = ""; this.checked = false; this.children = []; this.listeners = {}; }
   addEventListener(name, run) { this.listeners[name] = run; }
@@ -132,7 +133,8 @@ const location = { search: SEARCH, pathname: "/" }, history = { replaceState() {
 const fetch = async (url, options) => {
   const body = JSON.parse(options.body);
   if (url.endsWith("/exchange")) sent.push({ url, action: body.action });
-  const answer = url.endsWith("/exchange") ? { status: "ok" } : body.type === "extraAgents" ? [] : 0;
+  const answer = url.endsWith("/exchange") ? reply : body.type === "extraAgents" ? agents : 0;
+  if (answer === null) throw new Error("Failed to fetch.");
   return { ok: true, json: async () => answer };
 };
 let during = {};
@@ -162,7 +164,7 @@ def browse(steps: str, search: str = ""):
   await settle();
   console.log(JSON.stringify({{ signed: signed(), sent, message: el("message").textContent, value: el("agent").value,
     text: el("verify-agent").textContent, net: el("verify-network").textContent, link: el("api-link").href,
-    ready: !el("approve-agent").disabled }}));
+    ready: !el("approve-agent").disabled, state: el("agent-state").textContent, days: !el("days").disabled }}));
 }})();"""
     return json.loads(subprocess.run([node, "-e", code], capture_output=True, text=True, check=True, timeout=20).stdout)
 
@@ -187,6 +189,36 @@ def test_b11_a_change_while_the_wallet_answers_aborts(moment, change):
     assert [m["agentAddress"] for m in out["signed"]] == (["0x" + "2a" * 20] if "sign" in moment else [])
 
 
+APPROVE = 'type(GOOD); confirm(); el("approve-agent").fire("click"); await settle();'
+
+
+@pytest.mark.parametrize("left_ms, state", [(1e9, "Approved until"), (-1, "Expired")])
+def test_r08_a_listed_agent_cannot_be_approved_again(left_ms, state):
+    entry = f"agents = [{{ name: 'hypertape-copy', address: GOOD, validUntil: Date.now() + {left_ms} }}];"
+    out = browse(f"{entry} await refresh(); {APPROVE}")
+    assert not out["ready"] and out["signed"] == out["sent"] == [] and state in out["state"]
+    # The list is read again before the wallet opens, because another tab may have approved it meanwhile.
+    out = browse(f"type(GOOD); confirm(); {entry} {APPROVE}")
+    assert not out["ready"] and out["signed"] == out["sent"] == [] and "approved before" in out["message"]
+
+
+def test_r08_an_agent_is_sent_only_once():
+    out = browse(APPROVE + APPROVE)
+    assert len(out["sent"]) == len(out["signed"]) == 1 and not out["ready"] and out["state"] == "Already sent"
+    out = browse(f"reply = null; {APPROVE} reply = {{ status: 'ok' }}; {APPROVE}")  # the answer was lost
+    assert len(out["sent"]) == 1 and not out["ready"]
+    out = browse(
+        f"reply = {{ status: 'err', response: 'Must deposit' }}; {APPROVE} reply = {{ status: 'ok' }}; {APPROVE}"
+    )
+    assert len(out["sent"]) == 2 and not out["ready"]  # a clear refusal may be tried again
+
+
+@pytest.mark.parametrize("answer", ["null", "{}", "[{}]"])
+def test_r08_an_unknown_approval_status_blocks_signing(answer):
+    out = browse(f"agents = {answer}; await refresh(); {APPROVE}")
+    assert not out["ready"] and out["signed"] == [] and "not known" in out["state"]
+
+
 def test_b11_every_control_is_locked_while_the_wallet_answers():
     out = browse(
         "type(GOOD); confirm(); let locked;"
@@ -194,7 +226,7 @@ def test_b11_every_control_is_locked_while_the_wallet_answers():
         '"approve-builder", "revoke-builder"].map(el).concat(el("wallets").children).every((e) => e.disabled); };'
         'el("approve-agent").fire("click"); await settle(); el("message").textContent = String(locked);'
     )
-    assert out["message"] == "true" and out["ready"]
+    assert out["message"] == "true" and out["days"]
 
 
 @pytest.mark.parametrize("secret", ["66" * 32, "0x" + "66" * 32, "0x" + "66" * 21, "abandon ability able"])

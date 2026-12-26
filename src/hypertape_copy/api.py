@@ -95,6 +95,11 @@ class Asset:
     max_leverage: int
     delisted: bool = False
 
+    @property
+    def price_unit(self) -> Decimal:
+        """The last decimal that Hyperliquid keeps in a price, average entry prices included."""
+        return Decimal(1).scaleb(self.sz_decimals - 6)
+
     def round_size(self, size: Decimal) -> Decimal:
         return size.quantize(Decimal(1).scaleb(-self.sz_decimals), ROUND_DOWN)
 
@@ -114,15 +119,20 @@ def wire(value: Decimal) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
+ROUTINE, MANAGE, CRITICAL = range(3)  # who may use how much of the request budget
+
+
 class WeightBudget:
     """Local cap on request weight, below Hyperliquid's 1,200 per minute per IP.
 
-    Routine reads stop at total - reserve. Exits, order lookups and cancels may use the reserve.
+    Entries and leaders without copied positions stop at total - reserve. Reads that manage open
+    positions stop at total - critical. The rest is for order lookups, cancels and the kill switch.
     """
 
-    def __init__(self, total: int = 1000, reserve: int = 250, clock: Callable[[], float] = time.monotonic):
-        self.total = total
-        self.reserve = reserve
+    def __init__(
+        self, total: int = 1000, reserve: int = 250, clock: Callable[[], float] = time.monotonic, critical: int = 100
+    ):
+        self.limits = {ROUTINE: total - reserve, MANAGE: total - min(reserve, critical), CRITICAL: total}
         self.clock = clock
         self._spent: deque[tuple[float, int]] = deque()
 
@@ -132,8 +142,8 @@ class WeightBudget:
             self._spent.popleft()
         return sum(weight for _, weight in self._spent)
 
-    def spend(self, weight: int, urgent: bool = False) -> None:
-        if self.used() + weight > self.total - (0 if urgent else self.reserve):
+    def spend(self, weight: int, level: int = 0) -> None:
+        if self.used() + weight > self.limits[level]:
             raise ApiError("Local API weight budget is used up")
         self.charge(weight)
 
@@ -149,20 +159,20 @@ class InfoClient:
         self.url = API_URLS[network] + "/info"
         self._post = post
         self.budget = budget or WeightBudget()
-        self._urgent = False
+        self._level = ROUTINE
         self._modes: dict[str, tuple[float, str]] = {}
 
     @contextmanager
-    def urgent(self):
-        """Let exits, lookups and cancels use the reserved part of the budget."""
-        before, self._urgent = self._urgent, True
+    def priority(self, level: int):
+        """Let more important requests use more of the budget. An outer level is never lowered."""
+        before, self._level = self._level, max(self._level, level)
         try:
             yield
         finally:
-            self._urgent = before
+            self._level = before
 
     def query(self, kind: str, **params) -> Any:
-        self.budget.spend(WEIGHTS.get(kind, 20), self._urgent)
+        self.budget.spend(WEIGHTS.get(kind, 20), self._level)
         return self._post(self.url, {"type": kind, **params})
 
     def _expect(self, kind: str, shape: type, **params) -> Any:

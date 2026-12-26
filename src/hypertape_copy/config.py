@@ -2,8 +2,9 @@
 
 import os
 import re
+import secrets
 import stat
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -138,12 +139,23 @@ def _limits(raw: object) -> Limits:
     return Limits(**out)
 
 
-def load_config(path: Path) -> Config:
+def read_config(path: Path) -> str:
     try:
-        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+        return path.read_text(encoding="utf-8")
     except FileNotFoundError:
         raise ConfigError(f"No config at {path}. Create one with: hypertape-copy init") from None
-    except (tomllib.TOMLDecodeError, UnicodeError) as error:
+    except UnicodeError:
+        raise ConfigError(f"{path} is not valid UTF-8 text") from None
+
+
+def load_config(path: Path) -> Config:
+    return parse_config(read_config(path), path)
+
+
+def parse_config(text: str, path: Path) -> Config:
+    try:
+        raw = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
         # Parser messages give a position. They do not quote the file's content.
         raise ConfigError(f"{path} is not valid TOML: {error}") from None
 
@@ -216,12 +228,12 @@ def _toml_list(items: tuple[str, ...]) -> str:
 def render_config(agent: str, account: str | None, leaders: tuple, feed_leaders: tuple, network: str) -> str:
     limits = Limits()
     return f"""\
-# HyperTape Copy. This file holds no secrets. The agent key is in agent.key next to it.
+# HyperTape Copy. This file holds no secrets. The agent key is in agent_key_file.
 # Never put a main wallet key or a seed phrase in either file.
 
 mode = "dry-run"            # live trading needs mode = "live" AND: hypertape-copy run --live
 network = "{network}"
-# Use a dedicated account: the bot cannot fully protect trades you make by hand at the same moment.
+# Use an account that only this bot trades. It cannot always tell your own trades from its own.
 account_address = "{account or ""}"        # public address of the account to trade
 agent_address = "{agent}"          # can trade, cannot withdraw
 agent_key_file = "agent.key"               # mode 600, read only for live commands
@@ -256,7 +268,7 @@ max_slippage_bps = {limits.max_slippage_bps}            # 50 = 0.5%
 def write_private(path: Path, text: str, replace: bool = False) -> None:
     """Create a file that is mode 600 from its first byte. Never overwrite unless asked."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    target = path.with_name(f".{path.name}.{os.getpid()}.tmp") if replace else path
+    target = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp") if replace else path
     descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(text)
@@ -266,11 +278,21 @@ def write_private(path: Path, text: str, replace: bool = False) -> None:
         os.replace(target, path)
 
 
-def replace_agent_address(path: Path, agent: str) -> None:
-    """Swap only the agent_address line and keep every other setting."""
-    text = path.read_text(encoding="utf-8")
-    line = re.compile(r'(?m)^(\s*agent_address\s*=\s*)(?:"[^"\n]*"|\'[^\'\n]*\')')
-    updated, count = line.subn(lambda match: f'{match[1]}"{agent}"', text)
-    if count != 1:
-        raise ConfigError("Expected exactly one agent_address line in the config")
-    write_private(path, updated, replace=True)
+def with_agent(text: str, path: Path, agent: str, key_file: Path) -> str:
+    """Return the config text with another agent. Prove that nothing else in it changed."""
+    before = parse_config(text, path)
+    lines = "".join(
+        f'{name} = "{value}"\n' for name, value in (("agent_address", agent), ("agent_key_file", key_file.name))
+    )
+    old = re.compile(r"""(?m)^[ \t]*(["']?)(?:agent_address|agent_key_file)\1[ \t]*=.*\n?""")
+    updated = lines + old.sub("", text)
+    try:
+        after = parse_config(updated, path)
+    except ConfigError:
+        after = None
+    if after != replace(before, agent_address=agent, agent_key_file=path.parent / key_file.name):
+        raise ConfigError(
+            f"Cannot update {path} safely. Nothing was changed. "
+            "Write agent_address and agent_key_file on one line each at the top of the file, then try again"
+        )
+    return updated

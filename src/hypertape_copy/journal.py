@@ -9,7 +9,7 @@ from decimal import Decimal
 
 from .api import Account, ApiError, InfoClient, to_decimal
 from .constants import BUILDER_FEE_TENTHS_BP, DEFAULT_TAKER_RATE
-from .state import CLOID_PREFIX, ZERO, Intent, State, StateError, day_start
+from .state import CLOID_PREFIX, DAY_MS, ZERO, Intent, State, day_start
 
 log = logging.getLogger("hypertape_copy")
 OVERLAP_MS = 120_000
@@ -17,11 +17,12 @@ FUNDING_EVERY_MS = 600_000
 FUNDING_OVERLAP_MS = 7_200_000
 CLOCK_SLACK_MS = 60_000
 SETTLE_MS = 120_000  # how long the fill list may lag behind the account
-FUNDING_MAX_AGE_MS = 7_200_000
-
-
-class UnknownBotTrades(StateError):
-    """The exchange shows bot orders from today that this database does not know."""
+HOUR_MS = 3_600_000
+FUNDING_DELAY_MS = 5_000  # payments appear within a second after the full hour
+FUNDING_RETRY_MS = 10_000
+NEGLIGIBLE_FUNDING = Decimal("0.01")
+LOOKBACK_MS = 30 * DAY_MS
+ENTRY_TOLERANCE = Decimal("0.00003")  # Hyperliquid cuts the average entry price to a few digits
 
 
 def attribute(owned: Decimal, account: Decimal, change: Decimal) -> Decimal:
@@ -47,12 +48,21 @@ class Journal:
         self.broken: set[str] = set()
         self.frozen: set[str] = set()
         self._since: dict[str, int] = {}
+        self._assets: dict = {}
+        self._now_ms = 0  # the later of this computer's and the exchange's clock
+        self._funding_try = 0
 
     @property
     def complete(self) -> bool:
         """Today's PnL is fully known. Entries need this. Exits do not."""
-        funding_age = self.state.clock_ms() - int(self.state.get("funding_read_ms", "0"))
-        return not self.broken and self.state.day_is_current() and funding_age <= FUNDING_MAX_AGE_MS
+        state = self.state
+        return (
+            not self.broken
+            and state.day_is_current()
+            and not state.get("lost_open")
+            and not state.history_lost_today()
+            and int(state.get("funding_hour", "0")) >= self._now_ms // HOUR_MS * HOUR_MS
+        )
 
     def _tracked(self) -> set[str]:
         return set(self.state.owned()) | set(self.state.pending())
@@ -61,7 +71,7 @@ class Journal:
         """First use of this database: everything open now is manual."""
         with self.state.transaction():
             for coin, position in own.positions.items():
-                self.state.set_account_size(coin, position.szi)
+                self.state.set_account_size(coin, position.szi, position.entry_px)
             self.state.put("epoch_ms", own.time_ms)
             self.state.put("fills_ms", own.time_ms)
             self.state.put("funding_ms", own.time_ms)
@@ -69,6 +79,9 @@ class Journal:
 
     def sync(self, own: Account, assets, force: bool = False) -> None:
         """Book new history. Afterwards every coin not in broken matches the account snapshot."""
+        self._assets, self._now_ms = assets, max(self.state.clock_ms(), own.time_ms)
+        if self.state.get("lost"):
+            self._lose_history(self.state.get("lost"))
         if self.state.get("epoch_ms") is None:
             self._start(own)
         first = self.state.get("scanned") is None
@@ -78,20 +91,42 @@ class Journal:
         try:
             if self.state.clock_ms() - int(self.state.get("funding_read_ms", "0")) > FUNDING_EVERY_MS or new_day:
                 self._sync_funding()
+            self._settle_hour()
             if not self.state.day_is_current():
                 self._open_day()
         except ApiError as error:  # exits must not wait for this
             log.warning("Today's PnL is not fully known yet (%s). New entries wait", error)
 
     def _differs(self, own: Account) -> set[str]:
-        sizes = self.state.account_sizes()
-        return {coin for coin in sizes.keys() | own.positions.keys() if sizes.get(coin, ZERO) != own.size(coin)}
+        """Coins where the account does not look the way the booked fills say it should.
+
+        For the bot's coins the average entry price must fit too. A position that was closed and
+        opened again by hand can have the same size before its fills are listed.
+        """
+        sizes, entries = self.state.account_sizes(), self.state.account_entries()
+        out = {coin for coin in sizes.keys() | own.positions.keys() if sizes.get(coin, ZERO) != own.size(coin)}
+        for coin in self._tracked() & own.positions.keys() - out:
+            asset, shown = self._assets.get(coin), own.positions[coin].entry_px
+            if asset and abs(shown - entries[coin]) > max(2 * asset.price_unit, shown * ENTRY_TOLERANCE):
+                out.add(coin)
+        return out
+
+    def _lose_history(self, reason: str) -> None:
+        self.state.lose_history()
+        self.state.halt("lost_history", reason)
+        log.critical(
+            "ALERT: %s. Today's loss and the origin of open positions are unknown. New entries stop for the rest of the "
+            "UTC day, and until you check the account and run: hypertape-copy resume --accept-lost-history", reason
+        )  # fmt: skip
 
     def _sync_fills(self, own: Account, assets, first: bool) -> None:
         state = self.state
         epoch, cursor = int(state.get("epoch_ms")), int(state.get("fills_ms"))
         midnight = day_start(state.clock_ms())
         since = min(midnight, cursor) if first else cursor
+        if first and own.positions:
+            since = min(since, state.clock_ms() - LOOKBACK_MS)  # is any of this left over from an earlier run?
+        lost_ms, lost = int(state.get("lost_ms", "0")), False
         rows = self.info.fills_since(self.user, max(0, since - OVERLAP_MS))
         broken: set[str] = set()
         with state.transaction():
@@ -106,11 +141,8 @@ class Journal:
                     raise ApiError("Unexpected fill format") from None
                 if coin not in assets or state.has_fill(key):
                     continue  # spot, or a market outside the main perps exchange
-                if str(cloid).startswith(CLOID_PREFIX) and not state.intent(cloid) and time_ms >= midnight:
-                    raise UnknownBotTrades(
-                        "Hyperliquid shows bot trades from today that this computer has no record of. Its history was "
-                        "reset or restored, or another bot trades this account. Today's loss is unknown"
-                    )
+                if str(cloid).startswith(CLOID_PREFIX) and time_ms > lost_ms and not state.intent(cloid):
+                    lost = lost or time_ms > epoch or time_ms >= midnight or bool(own.size(coin))
                 if time_ms <= epoch or coin in broken:
                     continue
                 if not self._book(key, coin, time_ms, price, change, fee, start, cloid):
@@ -120,6 +152,11 @@ class Journal:
                     cursor = max(cursor, time_ms)
             state.put("fills_ms", cursor)
             state.put("scanned", 1)
+        if lost:
+            self._lose_history(
+                "Hyperliquid shows bot trades that this computer has no record of. The history was reset or restored, "
+                "or another bot trades this account"
+            )
         self._freeze(own, broken)
 
     def _freeze(self, own: Account, broken: set[str]) -> None:
@@ -130,7 +167,8 @@ class Journal:
         tracked = self._tracked()
         for coin in [coin for coin in frozen if now - self._since[coin] > SETTLE_MS]:
             if coin not in tracked:
-                state.set_account_size(coin, own.size(coin))  # not ours: accept what the account shows
+                entry = own.positions[coin].entry_px if coin in own.positions else ZERO
+                state.set_account_size(coin, own.size(coin), entry)  # not ours: accept what the account shows
                 frozen.discard(coin)
             elif state.halt("history", f"the {coin} position does not match the account's fill history"):
                 log.critical(
@@ -138,6 +176,8 @@ class Journal:
                     "then run: hypertape-copy resume --release %s", coin, coin,
                 )  # fmt: skip
         self.frozen, self.broken = frozen, frozen & tracked
+        for coin in own.positions.keys() - frozen:  # start from the shown price again, so rounding cannot add up
+            state.set_account_size(coin, own.size(coin), own.positions[coin].entry_px)
 
     def _book(
         self, key: str, coin: str, time_ms: int, price: Decimal, change: Decimal, fee: Decimal, start: Decimal,
@@ -192,11 +232,45 @@ class Journal:
         start = max(int(state.get("epoch_ms")), cursor - FUNDING_OVERLAP_MS)
         with state.transaction():
             for key, coin, time_ms, amount in self._funding(start):
+                state.put(f"funding_at:{coin}", max(time_ms, int(state.get(f"funding_at:{coin}", "0"))))
                 if amount:
                     state.book_funding(key, coin, time_ms, amount)
                 cursor = max(cursor, time_ms)
             state.put("funding_ms", cursor)
             state.put("funding_read_ms", state.clock_ms())
+
+    def _settle_hour(self) -> None:
+        """Funding is due on the full hour. Entries wait until the payment for every open position is booked."""
+        state, hour = self.state, self._now_ms // HOUR_MS * HOUR_MS
+        if int(state.get("funding_hour", "0")) >= hour:
+            return
+        recent = state.db.execute("SELECT DISTINCT coin FROM fills WHERE time_ms >= ?", (hour,)).fetchall()
+        # A payment is certain only for a position held through the whole moment. Look for the others too.
+        held = {
+            coin: [state.last_fill(coin, moment)[0] for moment in (hour, hour + FUNDING_DELAY_MS)]
+            for coin in set(state.owned()) | {row["coin"] for row in recent}
+        }
+        if any(any(sizes) for sizes in held.values()):
+            if self._now_ms < max(hour + FUNDING_DELAY_MS, self._funding_try + FUNDING_RETRY_MS):
+                return
+            self._funding_try = self._now_ms
+            self._sync_funding()
+            for coin in sorted(coin for coin, sizes in held.items() if all(sizes)):
+                if int(state.get(f"funding_at:{coin}", "0")) < hour and not self._negligible(coin, hour):
+                    log.info("Waiting for the %s funding payment of this hour before any new entry", coin)
+                    return
+        state.put("funding_hour", hour)
+
+    def _negligible(self, coin: str, hour: int) -> bool:
+        """No payment is listed. That is fine only if the public rate says it is worth next to nothing."""
+        size, price = self.state.last_fill(coin, hour)
+        try:
+            rates = [
+                to_decimal(r["fundingRate"]) for r in self.info.funding_rates(coin, hour) if int(r["time"]) >= hour
+            ]
+        except (KeyError, TypeError, ValueError):
+            raise ApiError("Unexpected funding format") from None
+        return bool(rates) and abs(size * price * rates[0]) < NEGLIGIBLE_FUNDING
 
     def _funding(self, start: int):
         """The bot's share of each payment, by the size it owned at that moment. Negative means paid."""
@@ -243,6 +317,12 @@ class PaperJournal(Journal):
 
     def _sync_fills(self, own: Account, assets, first: bool) -> None:
         self.state.put("scanned", 1)
+
+    def _lose_history(self, reason: str) -> None:
+        self.state.put("lost", "")  # paper money: starting over is fine
+
+    def _negligible(self, coin: str, hour: int) -> bool:
+        return False  # the estimate itself comes from the public rate, so it must be there
 
     def _funding(self, start: int):
         recent = self.state.db.execute("SELECT DISTINCT coin FROM fills WHERE time_ms >= ?", (start,)).fetchall()

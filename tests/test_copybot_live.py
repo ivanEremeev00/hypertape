@@ -333,7 +333,11 @@ def test_loose_permissions_warn_and_a_writable_config_stops_live(online, tmp_pat
     path = write(tmp_path, mode="live")
     path.chmod(0o620)
     assert cli.main(["run", "--live", "--once", "--config", str(path)]) == 1
-    assert "Other users can change" in capsys.readouterr().err
+    assert "needs a private config" in capsys.readouterr().err
+    path.chmod(0o640)  # R11: reading it is enough to be refused, for every command that trades
+    for command in (["run", "--live", "--once"], ["flatten", "--confirm"]):
+        assert cli.main([*command, "--config", str(path)]) == 1
+        assert "needs a private config" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", [["run", "--live", "--once"], ["kill"], ["flatten", "--confirm"]])
@@ -357,16 +361,18 @@ def test_init_creates_private_files_and_prints_the_link(tmp_path, capsys):
     assert config.agent_address == agent and config.agent_key_file == key_file
     assert {stat.S_IMODE(p.stat().st_mode) for p in (path, key_file)} == {0o600}
     assert f"https://hypertape.tgharbor.fyi/connect.html?agent={agent}\n" in out
-    assert key[2:] not in out + path.read_text() and BUILDER in out and "separate account" in out
+    assert key[2:] not in out + path.read_text() and BUILDER in out and "only this bot trades" in out
     assert config.mode == "dry-run" and config.feed_leaders == (LEADER,)
 
     assert cli.main(["init", "--config", str(path)]) == 1  # never overwrites
     assert key_file.read_text().strip() == key
     assert cli.main(["init", "--rotate-agent", "--config", str(path)]) == 0
     rotated = load_config(path)
-    assert signing.address_from_key(Secret(key_file.read_text().strip())) == rotated.agent_address != agent
+    new_file = rotated.agent_key_file
+    assert new_file != key_file and key_file.read_text().strip() == key  # the old file is never written
+    assert signing.address_from_key(Secret(new_file.read_text().strip())) == rotated.agent_address != agent
     assert rotated.feed_leaders == (LEADER,)
-    assert {stat.S_IMODE(p.stat().st_mode) for p in (path, key_file)} == {0o600}
+    assert {stat.S_IMODE(p.stat().st_mode) for p in (path, new_file)} == {0o600}
 
 
 def test_h06_a_replaced_agent_key_is_refused(online, tmp_path, capsys):
@@ -450,7 +456,11 @@ def test_h02_exits_never_depend_on_the_fee_service(online, tmp_path, caplog, fee
 def test_b08_kill_reports_failure_when_an_order_stays_open(online, tmp_path, capsys, monkeypatch):
     path = str(write(tmp_path, mode="live"))
     assert cli.main(["run", "--live", "--once", "--config", path]) == 0
-    online.open_orders = [{"coin": "BTC", "cloid": state.CLOID_PREFIX + "0" * 24}]
+    db = cli.open_state(load_config(tmp_path / "config.toml"), True)
+    ours = db.create_intent("BTC", True, D("0.001"), D(50000), False, 1000).cloid
+    db.finish(ours)
+    db.close()
+    online.open_orders = [{"coin": "BTC", "cloid": ours}]
     monkeypatch.setattr(online, "exchange", lambda body: {"status": "err", "response": "no"})
     capsys.readouterr()
     assert cli.main(["kill", "--config", path]) == 1

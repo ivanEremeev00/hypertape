@@ -29,7 +29,7 @@ def bot(world, tmp_path):
 def view(bot, equity=1000, sizes=None):
     owned = {coin: item.szi for coin, item in bot.state.owned().items()}
     notional = sum((abs(s) * bot.world.mids[c] for c, s in (sizes or owned).items()), D(0))
-    return View(D(equity), notional, dict(bot.world.mids), sizes or owned)
+    return View(D(equity), notional, dict(bot.world.mids), sizes or owned, bot.world.now)
 
 
 def buy(size, price=50000, coin="BTC"):
@@ -117,7 +117,7 @@ def test_missing_price_blocks(bot, world):
     own(bot, "ETH", "0.01")
     del world.mids["ETH"]
     with pytest.raises(RiskRejected, match="price is missing"):
-        bot.gate.check(buy("0.001"), View(D(1000), D(0), world.mids, {}))
+        bot.gate.check(buy("0.001"), View(D(1000), D(0), world.mids, {}, world.now))
 
 
 def test_daily_loss_latches_survives_restart_and_allows_exits(bot, world, caplog):
