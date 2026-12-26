@@ -1,13 +1,32 @@
 # HyperTape — Hyperliquid Smart Money & Liquidation Radar
 
-[![Open Telegram Bot](https://img.shields.io/badge/Telegram%20Bot-@HyperTapeHLBot-00E599?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/HyperTapeHLBot)
-[![Join Free Channel](https://img.shields.io/badge/Free%20Channel-@HyperTapeHL-1E293B?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/HyperTapeHL)
-[![Live Landing Page](https://img.shields.io/badge/Web-hypertape.tgharbor.fyi-0F172A?style=for-the-badge)](https://hypertape.tgharbor.fyi/)
+[![CI](https://github.com/ivanEremeev00/hypertape/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ivanEremeev00/hypertape/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-0e7a56)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/ivanEremeev00/hypertape?color=0e7a56)](https://github.com/ivanEremeev00/hypertape/releases)
+[![Security policy](https://img.shields.io/badge/security-policy-0e7a56)](SECURITY.md)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ivaneremeev00-hypertape-8d2ad3a2/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ivaneremeev00-hypertape-8d2ad3a2)
 
-Track **70+ PnL-scored Hyperliquid smart-money wallets**, real-time whale position flips, net smart-money positioning across 70+ perps, and liquidation magnet clusters — straight inside Telegram with zero wallet connection required.
+**Copy Hyperliquid wallets without giving up your keys.** HyperTape finds wallets that trade slowly enough to follow. Its open-source bot runs on your own computer and copies their trades with a key that cannot withdraw. The leaderboard, scanner, alerts, JSON feed and MCP tools are free.
 
-[Copy wallets with your own bot](#self-hosted-copy-trading-bot-hypertape-copy) · [Connect an AI agent](#mcp-server-for-ai-agents-claude-cursor-windsurf-vs-code) · [Check wallet copyability](https://hypertape.tgharbor.fyi/#scanner)
+[Live leaderboard](https://hypertape.tgharbor.fyi/) · [Set up the copy bot](#self-hosted-copy-trading-bot-hypertape-copy) · [Verify the code](#verify-before-you-run-30-seconds) · [Connect wallet](https://hypertape.tgharbor.fyi/connect.html) · [MCP server](#mcp-server-for-ai-agents-claude-cursor-windsurf-vs-code) · [Telegram channel](https://t.me/HyperTapeHL) · [Telegram bot](https://t.me/HyperTapeHLBot)
+
+---
+
+## Verify before you run (30 seconds)
+
+Clone the repository and run these checks before you install the bot. They need no wallet and no key.
+
+```bash
+git clone https://github.com/ivanEremeev00/hypertape && cd hypertape
+
+grep -oE 'https?://[^/"]+' uv.lock | sort | uniq -c          # where packages come from: PyPI only
+grep -rInoE '(https?|wss?)://[^/" ,]+' src/hypertape_copy     # every host the bot can name
+python3 scripts/verify_supply_chain.py                       # hidden code, hosts, imports, connect page
+```
+
+Read [`verify_supply_chain.py`](scripts/verify_supply_chain.py) before you run it. It is a single file that uses only Python's standard library. It also runs [on every change](https://github.com/ivanEremeev00/hypertape/actions/workflows/ci.yml), together with the tests. [SECURITY.md](SECURITY.md) explains what the bot can and cannot do with your account, and links to a live test trade that you can look up on-chain.
+
+New to this? Read [how to audit a copy-trading bot](https://hypertape.tgharbor.fyi/guides/audit-hyperliquid-copy-trading-bot.html) and [why many top wallets can't be copied](https://hypertape.tgharbor.fyi/guides/why-top-hyperliquid-wallets-cant-be-copied.html).
 
 ---
 
@@ -31,10 +50,11 @@ Track **70+ PnL-scored Hyperliquid smart-money wallets**, real-time whale positi
   - `/pulse` — Instant Smart Money Net Long vs Net Short PNG snapshot
   - `/liq BTC` — Liquidation cluster radar for any tracked Hyperliquid perp
   - `/top` — Top-performing tracked smart wallets by 30d/90d PnL
+  - `/copybot` — How the self-hosted copy bot works and what it costs
   - `/wallet <0x...>` — Instant position, leverage & liquidation breakdown for any Hyperliquid address
-  - `/watch <0x...>` — Custom real-time wallet watchlist (up to 15 wallets in Pro, 50 in Alpha)
+  - `/watch <0x...>` — Custom real-time wallet watchlist (up to 25 wallets)
   - `/alerts` — Custom USD notional & coin filters (`$25k` / `$100k` / `$250k` / `$500k`)
-  - **24-Hour Free Pro Trial** included inside the bot, plus native **Telegram Stars** checkout (no credit card forms, no wallet keys).
+  - Everything in the bot is free. There is no trial and no plan.
 
 ---
 
@@ -46,7 +66,7 @@ Track **70+ PnL-scored Hyperliquid smart-money wallets**, real-time whale positi
 
 > **Risk.** Copy trading can lose money, including more than the daily limit if a market gaps. Past performance proves nothing. This is not financial advice.
 
-### Start in dry-run
+### Start in dry-run (5 minutes)
 
 You need [uv](https://docs.astral.sh/uv/) and Linux or macOS. With `uv sync --frozen`, the lockfile pins every runtime dependency by hash. The build backend is pinned by version. The Docker image starts the MCP server. It contains the bot's source, but not the extra packages that the bot needs for trading.
 
@@ -65,11 +85,11 @@ hypertape-copy status
 
 **Use a Hyperliquid account that only this bot trades.** Hyperliquid merges all trades of an account into one position per coin. The bot works out its own share from the fill history and compares size and average entry price, but that is not proof. If you close its position and open one of the same size at the same or nearly the same price before Hyperliquid lists those fills, the bot takes yours for its own and may close it.
 
-Use `--leader 0x…` for a wallet that is not in the feed.
+Use `--leader 0x…` for a wallet that is not in the feed. The [config builder](https://hypertape.tgharbor.fyi/#copy-bot) writes these commands and your limits for you, and each top wallet has a [report](https://hypertape.tgharbor.fyi/wallets/) with its pace and fee cost.
 
 ### Go live
 
-1. Open the link printed by `init`, check that the page shows your agent address, and sign both approvals with your own wallet. The [connect page](docs/connect.html) is static and never asks for a private key.
+1. Open the link printed by `init`, check that the page shows your agent address, and sign both approvals with your own wallet. The [connect page](https://hypertape.tgharbor.fyi/connect.html) ([source](docs/connect.html)) is static and never asks for a private key.
 2. Set `mode = "live"` in the config.
 3. Run `hypertape-copy run --live`. Both the setting and the flag are required.
 
