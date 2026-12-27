@@ -65,9 +65,9 @@ Before live trading, the bot refuses to start if:
 - Hyperliquid does not list the key as an approved agent, or the approval has expired
 - the key was retired before
 - the config or key file can be read by other users of the computer
-- your wallet has not approved the builder fee
+- your wallet has not approved the builder fee, and the bot has no open position or unresolved order
 
-If the fee approval disappears while the bot holds positions, it still closes them but opens nothing new.
+Opening a position always needs the fee approval. Closing one does not. If the approval is missing while the bot still has a position or an unresolved order, it starts or keeps running for exits only: it sends reduce-only orders without the builder fee and opens nothing new.
 
 Dry-run is the default and never reads the key. Live trading needs `mode = "live"` in the config and `--live` on the command line. Every order passes the hard limits in [`risk.py`](src/hypertape_copy/risk.py). The README describes [the limits](README.md#limits) and [how to stop the bot](README.md#stop).
 
@@ -84,15 +84,25 @@ The [app](https://hypertape.tgharbor.fyi/app/) runs the same `hypertape-copy` en
 
 ### What you sign
 
-Your browser wallet signs everything. Its private key and seed phrase never reach the page or our server.
+Your browser wallet signs the sign-in and the approvals below. Its private key and seed phrase never reach the page or our server. **Our server signs the orders**, with the agent key it stores.
 
 | Signature | When | What it allows |
 | --- | --- | --- |
-| Sign-in message (EIP-191) | Each sign-in, also for Paper Mode | Proves that you own the address. It cannot move funds or trade. |
+| Sign-in message (EIP-191) | Each sign-in, also for Paper Mode | Proves that you own the address and opens a session, described below. The signature itself cannot move funds. |
 | `ApproveAgent` (EIP-712) | Before live trading | Lets the agent key trade for 90 days. It cannot withdraw or transfer. |
 | `ApproveBuilderFee` (EIP-712) | Before live trading | Allows a builder fee of at most 0.03% |
 
 Paper Mode needs only the sign-in and sends no real orders.
+
+### What a signed-in session can do
+
+The sign-in opens a session in that browser for up to 24 hours. Without another wallet signature, it can:
+
+- change the wallets you copy and your risk limits
+- start or resume live trading, if the agent and the fee are already approved
+- pause the bot and request that positions are closed
+
+It cannot approve an agent or a fee, and it cannot withdraw. Anyone who can use that browser session can do all of the above, so sign out on a shared device. Signing out ends the session but does not stop the bot.
 
 ### The agent key on our server
 
@@ -108,11 +118,21 @@ The server also stores your public address, settings, bot activity and trading h
 | Action | Where | Effect |
 | --- | --- | --- |
 | Pause | App | Stops the bot. Open positions stay open, and the bot does not manage them until you resume. |
-| Close All Positions (flatten) | App | Closes the positions the bot tracks at market price, then pauses it. |
-| Revoke the fee | App or [connect page](https://hypertape.tgharbor.fyi/connect.html) | Your wallet signs 0%. The bot opens nothing new but can still close. The agent stays approved. |
-| Remove the agent | [Hyperliquid's API page](https://app.hyperliquid.xyz/API) | Ends the key's access. The bot can then no longer close positions either, so close them first or manage them yourself. |
+| Close All Positions (flatten) | App | Stops the bot first, then tries to close the positions it tracks with reduce-only immediate-or-cancel orders. These can fill partly or fail. Whatever remains stays open, and the bot does not manage it. |
+| Revoke the builder fee | App or [connect page](https://hypertape.tgharbor.fyi/connect.html) | Your wallet signs 0%. The bot opens nothing new but can still close, without the builder fee. The agent stays approved. |
+| Remove the agent `hypertape-cloud` | [Hyperliquid's API page](https://app.hyperliquid.xyz/API), not the app | Ends the key's access. The bot can then no longer close positions either, so close them first or manage them yourself. |
 
-You can do any of these at any time. Removing the agent, and closing positions by hand on Hyperliquid, work even when our server is down. To end all access, close the positions, revoke the fee and remove the agent.
+**Check the result of Close All before you remove the agent.** Look at your positions and open orders on Hyperliquid. If something is left, run Close All again or close it there by hand.
+
+The hosted agent is named `hypertape-cloud`. The self-hosted bot's agent is named `hypertape-copy`, so remove the one you mean. Hyperliquid replaces an agent when you approve another one with the same name.
+
+To end all access, in this order:
+
+1. Press Close All Positions and check on Hyperliquid that no position or order of the bot is left.
+2. Revoke the builder fee in the app.
+3. Remove `hypertape-cloud` on Hyperliquid's API page.
+
+Removing the agent and closing positions by hand on Hyperliquid work even when our server is down.
 
 ## What the self-hosted bot connects to
 
@@ -128,11 +148,11 @@ The self-hosted bot has no telemetry, and the website has no analytics and loads
 
 ## The builder fee
 
-The fee is the same for the self-hosted bot and the hosted app.
+The fee is the same for the self-hosted bot and the hosted app. It applies while your approval is active. Reduce-only exits can run without an approval, and then carry no builder fee.
 
 | | |
 | --- | --- |
-| Rate | 0.03% of each live fill, on top of Hyperliquid's fee. In orders it appears as `"f": 30`, in tenths of a basis point. |
+| Rate | 0.03% of each live fill while approved, on top of Hyperliquid's fee. In orders it appears as `"f": 30`, in tenths of a basis point. |
 | Paid to | `0xA166AB3eA874981B6758D110F7640aDa73974824` |
 | Approved by | your main wallet, with an EIP-712 signature that sets the maximum to 0.03% |
 | Revoked by | signing 0% on the [connect page](https://hypertape.tgharbor.fyi/connect.html) or in the hosted app, at any time |

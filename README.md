@@ -8,7 +8,7 @@
 
 **Copy Hyperliquid wallets while your funds stay in your own account.** HyperTape lists wallets that trade slowly enough to follow. Its open-source engine, `hypertape-copy`, copies their trades with an agent key that cannot withdraw. Use it as a hosted web app, where our server creates and stores that key, or run it on your own computer and keep the key there.
 
-> **Fee and risk.** Live copying costs a 0.03% builder fee per fill, on top of Hyperliquid's fee, when a trade opens and when it closes. Your wallet must approve the fee first, and you can set the approval back to 0% at any time. Paper trading, the leaderboard, scanner, alerts, JSON feed and MCP tools are free. Copy trading can lose money, and a price gap can cause losses beyond your daily loss limit. This is not financial advice.
+> **Fee and risk.** Live copying costs a 0.03% builder fee per fill, on top of Hyperliquid's fee, when a trade opens and when it closes. The fee applies while your wallet's approval is active. Opening new positions requires that approval, and you can set it back to 0% at any time. Reduce-only exits can still run without it, and then carry no builder fee. Paper trading, the leaderboard, scanner, alerts, JSON feed and MCP tools are free. Copy trading can lose money, and a price gap can cause losses beyond your daily loss limit. This is not financial advice.
 
 ## Start copying
 
@@ -17,25 +17,27 @@
 **[Open the app → hypertape.tgharbor.fyi/app/](https://hypertape.tgharbor.fyi/app/)**
 
 1. Pick Swing or Intraday wallets from the [live leaderboard](https://hypertape.tgharbor.fyi/).
-2. Connect a browser wallet and sign in. The sign-in signature only proves that you own the wallet.
+2. Connect a browser wallet and sign in. The sign-in signature (EIP-191) moves no funds, but it opens a session that controls your bot.
 3. Choose a mode:
    - **Paper Mode** starts in one click. It uses live prices, simulates trades and fees, and sends no real orders.
    - **Live Mode** needs two EIP-712 signatures. `ApproveAgent` lets a key trade for 90 days, with no permission to withdraw or transfer. `ApproveBuilderFee` allows the 0.03% fee.
+
+Your wallet signs the sign-in and these approvals. After that, our server signs the orders with the stored agent key. **A signed-in session can change settings, resume an approved live bot and request closes without a new wallet signature**, so sign out on shared devices.
 
 The dashboard shows equity, exposure, today's PnL and copied positions.
 
 | Control | Effect |
 | --- | --- |
 | Pause | Stops the bot. Open positions stay open, and the bot does not manage them until you resume. |
-| Close All Positions | Closes the positions the bot tracks at market price, then pauses it. |
+| Close All Positions | Stops the bot first, then tries to close the positions it tracks with reduce-only immediate-or-cancel orders. These can fill partly or fail, and the bot does not manage what remains. Check your positions and open orders on Hyperliquid afterwards. |
 | Reconcile | Checks orders and fills against Hyperliquid again when the state is unclear. |
-| Revoke 0.03% Fee | Sets the fee approval to 0% with one signature. The bot then opens nothing new but can still close. To remove the agent as well, use Hyperliquid's API page. |
+| Revoke 0.03% Fee | Sets the fee approval to 0% with one signature. The bot then opens nothing new but can still close. This does not remove the agent. To do that, first check that nothing is left open, then remove `hypertape-cloud` on [Hyperliquid's API page](https://app.hyperliquid.xyz/API). |
 
 The app runs the `hypertape-copy` engine from this repository on our server. **The server creates the agent key and stores it encrypted.** That key cannot withdraw, but it can lose money by trading. To hold the key yourself, use Option 2.
 
 ### Option 2: Self-hosted CLI (`hypertape-copy`)
 
-The bot and its agent key stay on your own Linux or macOS computer. It starts in dry-run. Live fills cost the same 0.03% builder fee as in the app.
+The bot and its agent key stay on your own Linux or macOS computer. It starts in dry-run. The builder fee is the same as in the app.
 
 1. [Verify the code in 30 seconds](#verify-before-you-run-30-seconds), before you install anything.
 2. [Start in dry-run](#start-in-dry-run-5-minutes). The [setup page](https://hypertape.tgharbor.fyi/cli/) can write the commands and limits for you.
@@ -99,7 +101,7 @@ This section covers the self-hosted bot. For the hosted version, [open the app](
 
 `hypertape-copy` runs on your own computer and mirrors the position changes of Hyperliquid wallets you choose. It starts in dry-run, uses a key that cannot withdraw, and has hard loss and size limits on by default.
 
-> **Fee: 0.03% builder fee per fill, on top of Hyperliquid's fee.** It goes to `0xA166AB3eA874981B6758D110F7640aDa73974824` and is charged on both the open and the close, whether the trade wins or loses. Your own wallet must approve it before live trading, and you can revoke it at any time. The bot refuses any other builder address or fee in its config.
+> **Fee: 0.03% builder fee per fill, on top of Hyperliquid's fee.** It goes to `0xA166AB3eA874981B6758D110F7640aDa73974824` and is charged on both the open and the close, whether the trade wins or loses. It applies while your own wallet's approval is active, and you can revoke it at any time. Without the approval the bot opens nothing new, but reduce-only exits still run, without the builder fee. The bot refuses any other builder address or fee in its config.
 
 > **Risk.** Copy trading can lose money, including more than the daily limit if a market gaps. Past performance proves nothing. This is not financial advice.
 
@@ -139,7 +141,7 @@ Agent approvals expire. The bot warns 14, 7 and 1 days before. To renew, stop th
 | Command | Effect |
 | --- | --- |
 | `hypertape-copy kill` | Stops every bot of this user, cancels open bot orders and reads them again to confirm. It exits with an error if anything is unresolved, if the trading history is missing, or if an open order carries a bot ID that is not in this bot's records. The bot never cancels such an order. **Positions stay open.** Creating `~/.local/state/hypertape-copy/KILL` also stops a running bot. |
-| `hypertape-copy flatten --confirm` | Closes every bot-owned position with reduce-only orders. Without `--confirm` it only lists them. Stop the bot first. In live mode this needs no `--live` flag and no fee approval. |
+| `hypertape-copy flatten --confirm` | Tries to close every bot-owned position with reduce-only immediate-or-cancel orders, which can fill partly or fail. Check on Hyperliquid that nothing is left. Without `--confirm` it only lists them. Stop the bot first. In live mode this needs no `--live` flag and no fee approval. |
 | `hypertape-copy resume` | Clears the kill switch and any halt. `--release COIN` also hands that coin's position over to you. `--accept-lost-history` continues after the trading history was lost. |
 
 Stopping the bot in any other way also leaves positions open, and nothing manages them until the next run.
