@@ -39,3 +39,7 @@ jobs:
         run: uv run --frozen pytest
       - name: Check the connect page in Node
         run: node docs/test_connect.cjs
+      - name: Build the package
+        run: uv build
+      - name: Check the package for PyPI
+        run: uv run --frozen --only-group package twine check --strict dist/*

@@ -10,6 +10,31 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
+keywords = [
+    "hyperliquid",
+    "copy-trading",
+    "copy-trading-bot",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "defi",
+    "perpetuals",
+    "whale-tracker",
+    "non-custodial",
+    "builder-codes",
+]
+# No license classifier: setuptools rejects one next to the SPDX license field above (PEP 639).
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
 dependencies = []
 
 # Only hypertape-copy needs these. The MCP server and hypertape-cli stay standard library only.
@@ -23,9 +48,16 @@ copy = [
 
 [dependency-groups]
 dev = ["hypertape-mcp[copy]", "pytest>=8", "ruff>=0.14"]
+# Checks the built package in CI. It is locked by hash like everything else, and not installed by default.
+package = ["twine>=7"]
 
 [project.urls]
+Homepage = "https://copy.tgharbor.fyi/"
+App = "https://copy.tgharbor.fyi/app/"
+Documentation = "https://copy.tgharbor.fyi/cli/"
 Repository = "https://github.com/ivanEremeev00/hypertape"
+Changelog = "https://github.com/ivanEremeev00/hypertape/releases"
+Issues = "https://github.com/ivanEremeev00/hypertape/issues"
 
 [project.scripts]
 hypertape-mcp = "hypertape_mcp:main"

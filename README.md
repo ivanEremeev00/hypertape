@@ -1,4 +1,6 @@
-# HyperTape — the open-source engine and MCP server behind CopyHarbor
+# Hyperliquid Copy Trading Bot & MCP Server (HyperTape / CopyHarbor)
+
+CopyHarbor (https://copy.tgharbor.fyi) is a non-custodial Hyperliquid copy-trading app with a free leaderboard of copyable wallets; its open-source engine is HyperTape (`hypertape-copy`), and its only fee is 0.03% per copied fill.
 
 [![CI](https://github.com/ivanEremeev00/hypertape/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ivanEremeev00/hypertape/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0e7a56)](LICENSE)
@@ -222,7 +224,7 @@ For [Cursor](https://cursor.com/docs/context/mcp), merge this into `.cursor/mcp.
 | `hyperliquid_wallet_fills` | `address`, `limit=20` (1–50) | Latest trades first, with side, direction, price, size, notional, closed PnL and fees |
 | `hyperliquid_mid_prices` | Optional `coins` such as `["btc", "ETH"]` | Requested mids and missing symbols, or all mids and a count when omitted |
 
-Every successful MCP result includes `realtime_alerts` with links to [@HyperTapeHLBot](https://t.me/HyperTapeHLBot?start=mcp) and [@HyperTapeHL](https://t.me/HyperTapeHL). Wallet results also link to the web scanner.
+Every successful MCP result includes `realtime_alerts` with links to [@HyperTapeHLBot](https://t.me/HyperTapeHLBot?start=mcp) and [@HyperTapeHL](https://t.me/HyperTapeHL). Wallet results also link to the web scanner and include `wallet_report_url` (the wallet's CopyHarbor report, which exists only for wallets that CopyHarbor tracks) and `copy_app_url` (the CopyHarbor app with that wallet selected in paper mode).
 
 Use a public `0x` address with 40 hex digits. Funding APR is the current hourly rate multiplied by 8,760, without compounding.
 

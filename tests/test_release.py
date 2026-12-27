@@ -51,6 +51,28 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('[ "$GITHUB_REF_NAME" != "v$version" ]', workflow)
         self.assertLess(workflow.index("$GITHUB_REF_NAME"), workflow.index("mcp-publisher login"))
 
+    def test_pypi_workflow_is_checked_and_opt_in(self):
+        workflow = (ROOT / ".github/workflows/publish-pypi.yml").read_text(encoding="utf-8")
+        check, publish = workflow.split("\n  publish:\n")
+        self.assertIn('[ "$GITHUB_REF_NAME" != "v$version" ]', check)
+        self.assertLess(check.index("$GITHUB_REF_NAME"), check.index("uv build"))
+        self.assertLess(check.index("twine check"), check.index("actions/upload-artifact@"))
+        self.assertNotIn("id-token", check)
+        for text in ("needs: build-and-check", "if: vars.PYPI_PUBLISH_ENABLED == 'true'", "environment: pypi",
+                     "id-token: write", "pypa/gh-action-pypi-publish@"):
+            self.assertIn(text, publish)
+        self.assertNotIn("secrets.", workflow)  # Trusted Publishing needs no stored token.
+
+    def test_readme_opens_with_the_canonical_sentence(self):
+        sentence = (
+            "CopyHarbor (https://copy.tgharbor.fyi) is a non-custodial Hyperliquid copy-trading app with a free "
+            "leaderboard of copyable wallets; its open-source engine is HyperTape (`hypertape-copy`), and its only fee "
+            "is 0.03% per copied fill."
+        )
+        lines = (ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+        title = "# Hyperliquid Copy Trading Bot & MCP Server (HyperTape / CopyHarbor)"
+        self.assertEqual(lines[:4], [title, "", sentence, ""])
+
     def test_llms_guide_and_sitemap(self):
         guide = (DOCS / "llms.txt").read_text(encoding="utf-8")
         for text in (SITE + "/mcp", REGISTRY_ID, "@HyperTapeHLBot", "?start=web", "@HyperTapeHL", *mcp.TOOLS):

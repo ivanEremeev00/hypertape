@@ -155,6 +155,33 @@ class ToolTests(unittest.TestCase):
                     self.assertNotIn("web_scanner", alerts)
                     self.assertIn("liquidation radar", alerts["note"])
 
+    def test_wallet_links(self):
+        responses = {
+            "clearinghouseState": {
+                "marginSummary": {"accountValue": "0", "totalMarginUsed": "0", "totalNtlPos": "0"},
+                "assetPositions": [],
+            },
+            "userFills": [],
+            "metaAndAssetCtxs": market_data(),
+            "allMids": {"BTC": "50000"},
+        }
+        self.post.side_effect = lambda payload: responses[payload["type"]]
+        lower = "0x" + "ab" * 20
+        for name in TOOLS:
+            wallet = name.startswith("hyperliquid_wallet_")
+            for address in (ADDRESS, lower, "0x" + "AB" * 20) if wallet else (None,):
+                with self.subTest(tool=name, address=address):
+                    data = self.tool(name.removeprefix("hyperliquid_"), **({"address": address} if wallet else {}))
+                    if wallet:
+                        self.assertEqual(data["wallet_report_url"], f"https://copy.tgharbor.fyi/wallets/{lower}/")
+                        self.assertEqual(
+                            data["copy_app_url"], f"https://copy.tgharbor.fyi/app/?wallets={lower}&mode=paper"
+                        )
+                        self.assertEqual(data["address"], address)  # still echoed as the caller wrote it
+                    else:
+                        self.assertNotIn("wallet_report_url", data)
+                        self.assertNotIn("copy_app_url", data)
+
     def test_positions(self):
         self.post.side_effect = [
             {

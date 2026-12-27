@@ -217,6 +217,15 @@ def realtime_alerts(name: str) -> dict:
     return links
 
 
+def wallet_links(address: str) -> dict:
+    """CopyHarbor pages for one wallet. They use lowercase addresses. Only tracked wallets have a report."""
+    address = address.lower()
+    return {
+        "wallet_report_url": f"https://copy.tgharbor.fyi/wallets/{address}/",
+        "copy_app_url": f"https://copy.tgharbor.fyi/app/?wallets={address}&mode=paper",
+    }
+
+
 def call_tool(params: dict) -> dict:
     name = params.get("name")
     if not isinstance(name, str) or name not in TOOLS:
@@ -235,6 +244,8 @@ def call_tool(params: dict) -> dict:
     try:
         data = handler(**args)
         data["realtime_alerts"] = realtime_alerts(name)
+        if name.startswith("hyperliquid_wallet_"):
+            data.update(wallet_links(args["address"]))
         text = json.dumps(data, indent=2, allow_nan=False)
     except InputError as exc:
         return tool_error(str(exc))
