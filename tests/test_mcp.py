@@ -73,7 +73,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(replies[0]["result"], {
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "hypertape-mcp", "version": "1.2.1"},
+            "serverInfo": {"name": "hypertape-mcp", "version": "1.3.1"},
         })
         tools = replies[1]["result"]["tools"]
         self.assertEqual(len(tools), 6)

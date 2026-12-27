@@ -6,7 +6,9 @@
 [![Security policy](https://img.shields.io/badge/security-policy-0e7a56)](SECURITY.md)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ivaneremeev00-hypertape-8d2ad3a2/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ivaneremeev00-hypertape-8d2ad3a2)
 
-**Copy Hyperliquid wallets without giving up your keys.** HyperTape finds wallets that trade slowly enough to follow. Its open-source bot runs on your own computer and copies their trades with a key that cannot withdraw. The leaderboard, scanner, alerts, JSON feed and MCP tools are free.
+**Copy Hyperliquid wallets without giving up your keys.** HyperTape finds wallets that trade slowly enough to follow. Its open-source bot runs on your own computer and copies their trades with a key that cannot withdraw. The leaderboard, scanner, alerts, JSON feed and MCP tools are free. The only charge is an optional 0.03% builder fee on trades the bot copies live, which your own wallet must approve first.
+
+The live site, [hypertape.tgharbor.fyi](https://hypertape.tgharbor.fyi/), has the leaderboard of copyable wallets, [wallet reports](https://hypertape.tgharbor.fyi/wallets/), [market reports](https://hypertape.tgharbor.fyi/markets/) and setup for the self-hosted bot.
 
 [Live leaderboard](https://hypertape.tgharbor.fyi/) · [Set up the copy bot](#self-hosted-copy-trading-bot-hypertape-copy) · [Verify the code](#verify-before-you-run-30-seconds) · [Connect wallet](https://hypertape.tgharbor.fyi/connect.html) · [MCP server](#mcp-server-for-ai-agents-claude-cursor-windsurf-vs-code) · [Telegram channel](https://t.me/HyperTapeHL) · [Telegram bot](https://t.me/HyperTapeHLBot)
 
@@ -54,7 +56,7 @@ New to this? Read [how to audit a copy-trading bot](https://hypertape.tgharbor.f
   - `/wallet <0x...>` — Instant position, leverage & liquidation breakdown for any Hyperliquid address
   - `/watch <0x...>` — Custom real-time wallet watchlist (up to 25 wallets)
   - `/alerts` — Custom USD notional & coin filters (`$25k` / `$100k` / `$250k` / `$500k`)
-  - Everything in the bot is free. There is no trial and no plan.
+  - Everything in the Telegram bot is free, including alerts and the 25-wallet watchlist. There is no trial and no paid plan.
 
 ---
 
@@ -146,9 +148,9 @@ There is no telemetry. The bot contacts Hyperliquid and, with `feed_leaders` or 
 
 Ask your agent *“How long does this wallet hold positions, and how quickly would I have to react to its trades?”* Include a public wallet address.
 
-**HyperTape MCP v1.2.1** supports remote Streamable HTTP and local stdio. Both offer six read-only tools without API keys or wallet connections. They query Hyperliquid’s public [`/info` endpoint](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint) and never sign transactions, place orders or touch funds. Wallet lookups send only the public address and query type.
+**HyperTape MCP v1.3.1** supports remote Streamable HTTP and local stdio. Both offer six read-only tools without API keys or wallet connections. They query Hyperliquid’s public [`/info` endpoint](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint) and never sign transactions, place orders or touch funds. Wallet lookups send only the public address and query type.
 
-The [Official MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.ivanEremeev00%2Fhypertape) ID is `io.github.ivanEremeev00/hypertape`. See [llms.txt](https://hypertape.tgharbor.fyi/llms.txt) for a concise guide to the tools, scoring rules and Telegram plans.
+The [Official MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.ivanEremeev00%2Fhypertape) ID is `io.github.ivanEremeev00/hypertape`. See [llms.txt](https://hypertape.tgharbor.fyi/llms.txt) for a concise guide to the tools, scoring rules and free Telegram alerts.
 
 ### Remote MCP with zero install
 
@@ -251,9 +253,9 @@ hypertape-mcp --http --host 127.0.0.1 --port 8788
 The Docker image runs as a non-root user and defaults to stdio. Choose one transport after building.
 
 ```bash
-docker build -t hypertape-mcp:1.2.1 .
-docker run --rm -i hypertape-mcp:1.2.1
-docker run --rm -p 127.0.0.1:8788:8788 hypertape-mcp:1.2.1 --http --host 0.0.0.0
+docker build -t hypertape-mcp:1.3.1 .
+docker run --rm -i hypertape-mcp:1.3.1
+docker run --rm -p 127.0.0.1:8788:8788 hypertape-mcp:1.3.1 --http --host 0.0.0.0
 ```
 
 Check `curl http://127.0.0.1:8788/healthz` and point your MCP client to `http://127.0.0.1:8788/mcp`. The [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports) returns JSON for POST requests, 202 for notifications and 405 for GET on `/mcp`. Sessions are optional.

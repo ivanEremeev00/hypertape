@@ -58,6 +58,19 @@ def test_clean_copy_passes_and_a_problem_sets_the_exit_code(repo, capsys):
         ('source = { registry = "https://mirror.example/simple" }', "outside PyPI"),
         ('source = { git = "https://pypi.org/x.git" }', "not the PyPI registry"),
         ('source = { path = "../wheels/x.whl" }', "not the PyPI registry"),
+        ('source = { editable = "../elsewhere" }', "not the PyPI registry"),
+        ('source = { registry = "https://pypi.org/other" }', "not the PyPI registry"),
+        (GOOD_LINE.replace("files.pythonhosted.org", "pypi.org"), "outside PyPI"),
+        (GOOD_LINE.replace("files.pythonhosted.org", "files.pythonhosted.org:8443"), "outside PyPI"),
+        # Valid TOML that a line-by-line check could misread.
+        (GOOD_LINE.replace("url", '"u\\u0072l"').replace("https://files", "https:\\u002f/evil"), "uv does not write"),
+        (GOOD_LINE.replace("url", '"url"'), "uv does not write"),
+        (GOOD_LINE.replace("url", "'url'"), "uv does not write"),
+        (GOOD_LINE.replace('"', "'"), "uv does not write"),
+        ('url = """', "uv does not write"),
+        (GOOD_LINE.replace(", hash", " }, # hash"), "uv does not write"),
+        (GOOD_LINE.replace(", hash", " }, # hash"), "without a SHA-256 hash"),
+        (GOOD_LINE + ' { url = "https://files.pythonhosted.org/packages/b.whl" },', "without a SHA-256 hash"),
     ],
 )
 def test_rogue_lockfile_entry(repo, line, message):
@@ -180,5 +193,41 @@ def test_changed_connect_page(repo, old, new, message):
     text = page.read_text(encoding="utf-8")
     assert old in text
     page.write_text(text.replace(old, new, 1), encoding="utf-8")
+    found = problems(repo)
+    assert any(item.startswith("docs/connect.html:") and message in item for item in found), found
+
+
+WEAK = "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src * 'unsafe-inline'\">"
+META = '<meta http-equiv="Content-Security-Policy"'
+
+
+@pytest.mark.parametrize(
+    "old, new, message",
+    [
+        ("</head>", WEAK + "</head>", "more than one content security policy"),
+        (META, WEAK + "\n" + META, "more than one content security policy"),
+        ("</head>", WEAK.replace("Content-S", "content&#45;s") + "</head>", "more than one content security policy"),
+        ("</head>", WEAK.replace("<meta", "<META\n").replace('"C', "'C").replace('y"', "y'") + "</head>", "more than one"),
+        # A strict policy that the browser never applies.
+        (META, WEAK + "<!--" + META, "script-src must list exactly"),
+        (META, "<!--" + META, "no content security policy"),
+        (META, "<template>" + META, "must come before any other content"),
+        (META, "<script>1</script>" + META, "must come before any other content"),
+        (META, "text" + META, "must come before any other content"),
+        # The first of two equal attributes or directives counts.
+        (' content="default-src', ' content="script-src *" content="default-src', "script-src must list exactly"),
+        ("script-src ", "script-src *; script-src ", "repeated policy directive: script-src"),
+        ("script-src ", "script-src *; SCRIPT-SRC ", "repeated policy directive: script-src"),
+        ("script-src ", "script-src-elem *; script-src ", "unexpected policy directive: script-src-elem"),
+    ],
+)
+def test_weakened_connect_policy(repo, old, new, message):
+    page = repo / "docs/connect.html"
+    text = page.read_text(encoding="utf-8")
+    assert old in text
+    text = text.replace(old, new, 1)
+    if "<!--" in new:
+        text = text.replace("form-action 'none'\">", "form-action 'none'\">-->", 1)
+    page.write_text(text, encoding="utf-8")
     found = problems(repo)
     assert any(item.startswith("docs/connect.html:") and message in item for item in found), found

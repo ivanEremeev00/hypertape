@@ -14,7 +14,7 @@ from http.client import HTTPException
 from copyability import wallet_copyability
 from hl_snapshot import market_rows, position_rows, post_info
 
-SERVER_VERSION = "1.2.1"
+SERVER_VERSION = "1.3.1"
 SERVER_INFO = {"name": "hypertape-mcp", "version": SERVER_VERSION}
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 ADDRESS = {

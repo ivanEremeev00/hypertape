@@ -27,11 +27,14 @@ import subprocess
 import sys
 import tokenize
 import unicodedata
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
-LOCK_HOSTS = {"files.pythonhosted.org", "pypi.org"}
+# uv.lock names one registry, and every file it lists is on PyPI's download host.
+LOCK_REGISTRY = "https://pypi.org/simple"
+LOCK_FILES = "https://files.pythonhosted.org/packages/"
 
 SOURCE_SUFFIXES = {".py", ".js", ".cjs", ".mjs", ".html", ".css", ".sh", ".yml", ".yaml", ".toml"}
 SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", "build", "dist"}
@@ -60,6 +63,10 @@ OS_COMMANDS = re.compile(r"system|popen|startfile|fork|forkpty|exec[lv]p?e?|spaw
 
 CONNECT_PAGE = "docs/connect.html"
 CONNECT_HOSTS = {"https://api.hyperliquid.xyz", "https://api.hyperliquid-testnet.xyz"}
+# Any other directive, such as script-src-elem, could override the ones checked here.
+CONNECT_RULES = {
+    "default-src", "script-src", "style-src", "img-src", "font-src", "connect-src", "base-uri", "form-action",
+}  # fmt: skip
 
 URL = re.compile(r"""([A-Za-z][A-Za-z0-9+.-]*)?://[^\s"'`<>\\]*""")
 WHITESPACE_RUN = re.compile(rf"[^\S\r\n]{{{MAX_SPACES},}}(?=\S)")
@@ -97,11 +104,13 @@ def read(root: Path, name: str) -> tuple[str, list[Problem]]:
         return raw.decode("utf-8", "replace"), [Problem(name, line, "not valid UTF-8 text")]
 
 
-def host_of(url: str) -> str:
-    try:
-        return urlsplit(url).hostname or ""
-    except ValueError:
-        return ""
+def is_plain_toml(line: str) -> bool:
+    """Whether a line uses only the TOML that uv writes: bare keys and basic strings without escapes.
+
+    Escapes, quoted keys, literal or multi-line strings and comments could hide a URL or fake a hash.
+    """
+    rest = re.sub(r'"[^"\\]*"(?!\s*[=.])', "", line)
+    return not re.search(r"[^\w\s.=,{}\[\]-]", rest, re.ASCII)
 
 
 def check_lockfile(root: Path, name: str = "uv.lock") -> list[Problem]:
@@ -109,16 +118,26 @@ def check_lockfile(root: Path, name: str = "uv.lock") -> list[Problem]:
         return []
     text, problems = read(root, name)
     for number, line in enumerate(text.split("\n"), 1):
-        urls = [match.group() for match in URL.finditer(line)]
-        for url in urls:
+        if not is_plain_toml(line):
+            problems.append(Problem(name, number, f"TOML that uv does not write: {line.strip()[:60]!r}"))
+        for match in URL.finditer(line):
+            url = match.group()
             if not url.startswith("https://"):
                 problems.append(Problem(name, number, f"package URL is not HTTPS: {url}"))
-            elif host_of(url) not in LOCK_HOSTS or urlsplit(url).netloc not in LOCK_HOSTS:
+            elif url != LOCK_REGISTRY and not url.startswith(LOCK_FILES):
                 problems.append(Problem(name, number, f"package URL outside PyPI: {url}"))
-        if re.search(r"\burl\s*=", line) and not re.search(r'\bhash\s*=\s*"sha256:[0-9a-f]{64}"', line):
+        # The hash must directly follow its URL, so one hash cannot cover for another download.
+        hashed = re.findall(r'\burl\s*=\s*"[^"]*",\s*hash\s*=\s*"sha256:[0-9a-f]{64}"', line)
+        if len(re.findall(r"\burl\s*=", line)) != len(hashed):
             problems.append(Problem(name, number, "download without a SHA-256 hash"))
-        for kind, value in re.findall(r'\b(registry|git|path|directory|url)\s*=\s*"([^"]*)"', line):
-            if kind in ("git", "path", "directory") or "://" not in value:
+        for kind, value in re.findall(r'\b(registry|git|path|directory|editable|virtual|url)\s*=\s*"([^"]*)"', line):
+            if kind in ("editable", "virtual"):
+                expected = value == "."  # this repository itself
+            elif kind == "registry":
+                expected = value == LOCK_REGISTRY
+            else:
+                expected = kind == "url" and value.startswith(LOCK_FILES)
+            if not expected:
                 problems.append(Problem(name, number, f"package source is not the PyPI registry: {kind} = {value}"))
     return problems
 
@@ -227,6 +246,26 @@ def check_bot(root: Path, names: list[str]) -> list[Problem]:
     return problems
 
 
+class PolicyFinder(HTMLParser):
+    """Finds content security policies the way a browser does: in real tags only, not in comments."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.policies: list[tuple[int, str, bool]] = []  # line, policy, and whether it is early enough
+        self.early = True
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        first = dict(reversed(attrs))  # browsers keep the first of two equal attributes
+        if tag == "meta" and (first.get("http-equiv") or "").strip().lower() == "content-security-policy":
+            self.policies.append((self.getpos()[0], first.get("content") or "", self.early))
+        if tag not in ("html", "head", "meta"):
+            self.early = False
+
+    def handle_data(self, data: str) -> None:
+        if data.strip():
+            self.early = False
+
+
 def check_connect_page(root: Path, name: str = CONNECT_PAGE) -> list[Problem]:
     if not (root / name).is_file():
         return [Problem(name, 1, "the connect page is missing")]
@@ -235,10 +274,24 @@ def check_connect_page(root: Path, name: str = CONNECT_PAGE) -> list[Problem]:
     def line(position: int) -> int:
         return page.count("\n", 0, position) + 1
 
-    policy = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)">', page)
-    if not policy:
+    finder = PolicyFinder()
+    finder.feed(page)
+    finder.close()
+    if not finder.policies:
         return [*problems, Problem(name, 1, "no content security policy")]
-    rules = {rule.split()[0]: rule.split()[1:] for rule in policy[1].split(";") if rule.strip()}
+    where, policy, early = finder.policies[0]
+    for extra, _, _ in finder.policies[1:]:
+        problems.append(Problem(name, extra, "more than one content security policy"))
+    if not early:
+        problems.append(Problem(name, where, "the content security policy must come before any other content"))
+    rules: dict[str, list[str]] = {}
+    for rule in filter(None, map(str.split, policy.split(";"))):
+        directive = rule[0].lower()
+        if directive in rules:  # browsers use the first one and ignore the rest
+            problems.append(Problem(name, where, f"repeated policy directive: {directive}"))
+        elif directive not in CONNECT_RULES:
+            problems.append(Problem(name, where, f"unexpected policy directive: {directive}"))
+        rules.setdefault(directive, rule[1:])
     scripts = list(re.finditer(r"<script\b([^>]*)>(.*?)</script\s*>", page, re.DOTALL | re.IGNORECASE))
     expected = []
     for script in scripts:
@@ -250,7 +303,6 @@ def check_connect_page(root: Path, name: str = CONNECT_PAGE) -> list[Problem]:
             problems.append(
                 Problem(name, line(script.start()), f"script does not match its policy, it is {expected[-1]}")
             )
-    where = line(policy.start())
     if sorted(rules.get("script-src", [])) != sorted(expected):
         problems.append(Problem(name, where, "script-src must list exactly the hash of the page's own script"))
     if rules.get("default-src") != ["'none'"]:

@@ -45,7 +45,7 @@ class HTTPTests(unittest.TestCase):
     def test_health_and_discovery(self):
         status, _, info = self.request(method="GET", path="/healthz")
         self.assertEqual(status, 200)
-        self.assertEqual(info, {"status": "ok", "server": "hypertape-mcp", "version": "1.2.1", "tools": 6})
+        self.assertEqual(info, {"status": "ok", "server": "hypertape-mcp", "version": "1.3.1", "tools": 6})
         for method in ("GET", "DELETE"):
             status, headers, _ = self.request(method=method)
             self.assertEqual(status, 405)
@@ -66,7 +66,7 @@ class HTTPTests(unittest.TestCase):
         status, headers, reply = self.request(rpc("initialize", protocolVersion="2025-03-26"), path="/mcp/")
         self.assertEqual(status, 200)
         self.assertEqual(reply["result"]["protocolVersion"], "2025-03-26")
-        self.assertEqual(reply["result"]["serverInfo"]["version"], "1.2.1")
+        self.assertEqual(reply["result"]["serverInfo"]["version"], "1.3.1")
         session = {"Mcp-Session-Id": headers["Mcp-Session-Id"], "MCP-Protocol-Version": "2025-03-26"}
         status, headers, data = self.request({"jsonrpc": "2.0", "method": "notifications/initialized"}, **session)
         self.assertEqual((status, headers["Content-Length"], data), (202, "0", None))
