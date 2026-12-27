@@ -6,17 +6,50 @@
 [![Security policy](https://img.shields.io/badge/security-policy-0e7a56)](SECURITY.md)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ivaneremeev00-hypertape-8d2ad3a2/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ivaneremeev00-hypertape-8d2ad3a2)
 
-**Copy Hyperliquid wallets without giving up your keys.** HyperTape finds wallets that trade slowly enough to follow. Its open-source bot runs on your own computer and copies their trades with a key that cannot withdraw. The leaderboard, scanner, alerts, JSON feed and MCP tools are free. The only charge is an optional 0.03% builder fee on trades the bot copies live, which your own wallet must approve first.
+**Copy Hyperliquid wallets while your funds stay in your own account.** HyperTape lists wallets that trade slowly enough to follow. Its open-source engine, `hypertape-copy`, copies their trades with an agent key that cannot withdraw. Use it as a hosted web app, where our server creates and stores that key, or run it on your own computer and keep the key there.
 
-The live site, [hypertape.tgharbor.fyi](https://hypertape.tgharbor.fyi/), has the leaderboard of copyable wallets, [wallet reports](https://hypertape.tgharbor.fyi/wallets/), [market reports](https://hypertape.tgharbor.fyi/markets/) and setup for the self-hosted bot.
+> **Fee and risk.** Live copying costs a 0.03% builder fee per fill, on top of Hyperliquid's fee, when a trade opens and when it closes. Your wallet must approve the fee first, and you can set the approval back to 0% at any time. Paper trading, the leaderboard, scanner, alerts, JSON feed and MCP tools are free. Copy trading can lose money, and a price gap can cause losses beyond your daily loss limit. This is not financial advice.
 
-[Live leaderboard](https://hypertape.tgharbor.fyi/) · [Set up the copy bot](#self-hosted-copy-trading-bot-hypertape-copy) · [Verify the code](#verify-before-you-run-30-seconds) · [Connect wallet](https://hypertape.tgharbor.fyi/connect.html) · [MCP server](#mcp-server-for-ai-agents-claude-cursor-windsurf-vs-code) · [Telegram channel](https://t.me/HyperTapeHL) · [Telegram bot](https://t.me/HyperTapeHLBot)
+## Start copying
+
+### Option 1: Hosted web app (fastest setup)
+
+**[Open the app → hypertape.tgharbor.fyi/app/](https://hypertape.tgharbor.fyi/app/)**
+
+1. Pick Swing or Intraday wallets from the [live leaderboard](https://hypertape.tgharbor.fyi/).
+2. Connect a browser wallet and sign in. The sign-in signature only proves that you own the wallet.
+3. Choose a mode:
+   - **Paper Mode** starts in one click. It uses live prices, simulates trades and fees, and sends no real orders.
+   - **Live Mode** needs two EIP-712 signatures. `ApproveAgent` lets a key trade for 90 days, with no permission to withdraw or transfer. `ApproveBuilderFee` allows the 0.03% fee.
+
+The dashboard shows equity, exposure, today's PnL and copied positions.
+
+| Control | Effect |
+| --- | --- |
+| Pause | Stops the bot. Open positions stay open, and the bot does not manage them until you resume. |
+| Close All Positions | Closes the positions the bot tracks at market price, then pauses it. |
+| Reconcile | Checks orders and fills against Hyperliquid again when the state is unclear. |
+| Revoke 0.03% Fee | Sets the fee approval to 0% with one signature. The bot then opens nothing new but can still close. To remove the agent as well, use Hyperliquid's API page. |
+
+The app runs the `hypertape-copy` engine from this repository on our server. **The server creates the agent key and stores it encrypted.** That key cannot withdraw, but it can lose money by trading. To hold the key yourself, use Option 2.
+
+### Option 2: Self-hosted CLI (`hypertape-copy`)
+
+The bot and its agent key stay on your own Linux or macOS computer. It starts in dry-run. Live fills cost the same 0.03% builder fee as in the app.
+
+1. [Verify the code in 30 seconds](#verify-before-you-run-30-seconds), before you install anything.
+2. [Start in dry-run](#start-in-dry-run-5-minutes). The [setup page](https://hypertape.tgharbor.fyi/cli/) can write the commands and limits for you.
+3. [Go live](#go-live) when you are ready.
+
+[SECURITY.md](SECURITY.md) covers what the self-hosted bot can do to your account and links to [a live mainnet test](SECURITY.md#a-live-test-you-can-look-up) that you can check on-chain.
+
+**More:** [Wallet reports](https://hypertape.tgharbor.fyi/wallets/) · [Market reports](https://hypertape.tgharbor.fyi/markets/) · [Scanner](https://hypertape.tgharbor.fyi/scanner/) · [Guides](https://hypertape.tgharbor.fyi/guides/) · [MCP server](#mcp-server-for-ai-agents-claude-cursor-windsurf-vs-code) · [Telegram channel](https://t.me/HyperTapeHL) · [Telegram bot](https://t.me/HyperTapeHLBot)
 
 ---
 
 ## Verify before you run (30 seconds)
 
-Clone the repository and run these checks before you install the bot. They need no wallet and no key.
+These checks are for the self-hosted bot. Clone the repository and run them before you install it. They need no wallet and no key.
 
 ```bash
 git clone https://github.com/ivanEremeev00/hypertape && cd hypertape
@@ -26,9 +59,9 @@ grep -rInoE '(https?|wss?)://[^/" ,]+' src/hypertape_copy     # every host the b
 python3 scripts/verify_supply_chain.py                       # hidden code, hosts, imports, connect page
 ```
 
-Read [`verify_supply_chain.py`](scripts/verify_supply_chain.py) before you run it. It is a single file that uses only Python's standard library. It also runs [on every change](https://github.com/ivanEremeev00/hypertape/actions/workflows/ci.yml), together with the tests. [SECURITY.md](SECURITY.md) explains what the bot can and cannot do with your account, and links to a live test trade that you can look up on-chain.
+Read [`verify_supply_chain.py`](scripts/verify_supply_chain.py) before you run it. It is a single file that uses only Python's standard library. It also runs [on every change](https://github.com/ivanEremeev00/hypertape/actions/workflows/ci.yml), together with the tests. [SECURITY.md](SECURITY.md) explains what the self-hosted bot can and cannot do with your account, and links to a live test trade that you can look up on-chain.
 
-New to this? Read [how to audit a copy-trading bot](https://hypertape.tgharbor.fyi/guides/audit-hyperliquid-copy-trading-bot.html) and [why many top wallets can't be copied](https://hypertape.tgharbor.fyi/guides/why-top-hyperliquid-wallets-cant-be-copied.html).
+New to this? Read [how to audit a copy-trading bot](https://hypertape.tgharbor.fyi/guides/audit-hyperliquid-copy-trading-bot/) and [why many top wallets can't be copied](https://hypertape.tgharbor.fyi/guides/why-top-hyperliquid-wallets-cant-be-copied/).
 
 ---
 
@@ -62,6 +95,8 @@ New to this? Read [how to audit a copy-trading bot](https://hypertape.tgharbor.f
 
 ## Self-hosted copy-trading bot (`hypertape-copy`)
 
+This section covers the self-hosted bot. For the hosted version, [open the app](https://hypertape.tgharbor.fyi/app/).
+
 `hypertape-copy` runs on your own computer and mirrors the position changes of Hyperliquid wallets you choose. It starts in dry-run, uses a key that cannot withdraw, and has hard loss and size limits on by default.
 
 > **Fee: 0.03% builder fee per fill, on top of Hyperliquid's fee.** It goes to `0xA166AB3eA874981B6758D110F7640aDa73974824` and is charged on both the open and the close, whether the trade wins or loses. Your own wallet must approve it before live trading, and you can revoke it at any time. The bot refuses any other builder address or fee in its config.
@@ -87,7 +122,7 @@ hypertape-copy status
 
 **Use a Hyperliquid account that only this bot trades.** Hyperliquid merges all trades of an account into one position per coin. The bot works out its own share from the fill history and compares size and average entry price, but that is not proof. If you close its position and open one of the same size at the same or nearly the same price before Hyperliquid lists those fills, the bot takes yours for its own and may close it.
 
-Use `--leader 0x…` for a wallet that is not in the feed. The [config builder](https://hypertape.tgharbor.fyi/#copy-bot) writes these commands and your limits for you, and each top wallet has a [report](https://hypertape.tgharbor.fyi/wallets/) with its pace and fee cost.
+Use `--leader 0x…` for a wallet that is not in the feed. The [config builder](https://hypertape.tgharbor.fyi/cli/) writes these commands and your limits for you, and each top wallet has a [report](https://hypertape.tgharbor.fyi/wallets/) with its pace and fee cost.
 
 ### Go live
 
@@ -154,7 +189,7 @@ The [Official MCP Registry](https://registry.modelcontextprotocol.io/?q=io.githu
 
 ### Remote MCP with zero install
 
-Use `https://hypertape.tgharbor.fyi/mcp` as a Streamable HTTP server. The [connection panel](https://hypertape.tgharbor.fyi/#mcp) has one-click URL and config copying for Claude Code, Cursor and Windsurf. Remote requests pass through HyperTape. For direct queries to Hyperliquid, use local stdio or the [browser scanner](https://hypertape.tgharbor.fyi/#scanner).
+Use `https://hypertape.tgharbor.fyi/mcp` as a Streamable HTTP server. The [connection panel](https://hypertape.tgharbor.fyi/mcp/) has one-click URL and config copying for Claude Code, Cursor and Windsurf. Remote requests pass through HyperTape. For direct queries to Hyperliquid, use local stdio or the [browser scanner](https://hypertape.tgharbor.fyi/scanner/).
 
 For [Claude Code](https://code.claude.com/docs/en/mcp), run
 
@@ -262,7 +297,7 @@ Check `curl http://127.0.0.1:8788/healthz` and point your MCP client to `http://
 
 The HTTP server caps JSON bodies at 64 KiB, limits each IP to 60 calls in a rolling minute, and shares upstream results for 15 seconds. The upstream timeout is 12 seconds. Browser origins are restricted to the HyperTape site and loopback. Keep the listener private behind a trusted TLS proxy that strips or overwrites incoming `CF-Connecting-IP` and `X-Forwarded-For` headers before forwarding requests.
 
-[MIT License](LICENSE) · [Live web scanner](https://hypertape.tgharbor.fyi/#scanner) · [@HyperTapeHLBot](https://t.me/HyperTapeHLBot) · [@HyperTapeHL](https://t.me/HyperTapeHL)
+[MIT License](LICENSE) · [Live web scanner](https://hypertape.tgharbor.fyi/scanner/) · [@HyperTapeHLBot](https://t.me/HyperTapeHLBot) · [@HyperTapeHL](https://t.me/HyperTapeHL)
 
 ---
 
@@ -284,7 +319,7 @@ python3 hl_snapshot.py 0x6fadc31ce2fd163b1aeecbd43ef1293e5150430d --copyability 
 python3 hl_snapshot.py markets --limit 15
 ```
 
-Select a live example wallet or enter a public address in the [wallet and market scanner](https://hypertape.tgharbor.fyi/#scanner). It fetches positions and recent fills directly from Hyperliquid in parallel. The badge shows the same copyability tier and score as the MCP tool, plus fills/day, estimated hold time and win rate for up to 200 fills. Open [@HyperTapeHLBot](https://t.me/HyperTapeHLBot?start=web) for copyability-filtered alerts.
+Select a live example wallet or enter a public address in the [wallet and market scanner](https://hypertape.tgharbor.fyi/scanner/). It fetches positions and recent fills directly from Hyperliquid in parallel. The badge shows the same copyability tier and score as the MCP tool, plus fills/day, estimated hold time and win rate for up to 200 fills. Open [@HyperTapeHLBot](https://t.me/HyperTapeHLBot?start=web) for copyability-filtered alerts.
 
 No external packages required — uses Python's standard library against Hyperliquid's public read-only `/info` API. Licensed under the [MIT License](LICENSE).
 
