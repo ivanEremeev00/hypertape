@@ -1,5 +1,7 @@
 """The static site: links, metadata, and the shared script against the Python code it mirrors."""
 
+import base64
+import hashlib
 import json
 import random
 import re
@@ -22,6 +24,8 @@ DOCS = Path(__file__).resolve().parents[1] / "docs"
 SITE = "https://hypertape.tgharbor.fyi"
 PAGES = sorted(DOCS.rglob("*.html"))
 INDEXED = [path for path in PAGES if path.name != "connect.html"]
+# Sections of the old home page that other pages link to. docs/index.html forwards them to the live site.
+FORWARDED = {"copy-bot", "leaderboard", "mcp", "verify"}
 WALLETS = ["0x" + "Ab" * 20, "0x" + "12" * 20]
 
 
@@ -90,10 +94,6 @@ def test_builder_defaults_match_the_bot():
         key: float(getattr(Limits(), key)) for key in limits
     }
     assert run_js("[H.MAX_LEADERS, H.MIN_EQUITY]") == [MAX_LEADERS, int(MIN_LEADER_EQUITY)]
-    page = (DOCS / "index.html").read_text(encoding="utf-8")
-    for key, item in limits.items():
-        field = re.search(rf'<input name="{key}"[^>]*value="([^"]+)"', page)
-        assert field and float(field[1]) == item["value"]
 
 
 def test_generated_config_is_accepted_by_the_bot(tmp_path):
@@ -140,7 +140,9 @@ def test_links_and_assets_resolve(path):
             continue
         other = path if not parts.path else target(parts.path)
         assert other.is_file(), f"{name(path)} links to {link}"
-        if parts.fragment and parts.fragment != "mark":
+        if other == DOCS / "index.html" and other != path:
+            assert parts.fragment in FORWARDED | {""}, link
+        elif parts.fragment and parts.fragment != "mark":
             assert f'id="{parts.fragment}"' in other.read_text(encoding="utf-8"), link
 
 
@@ -188,8 +190,41 @@ def test_sitemap_matches_the_files():
     assert {SITE + url_path(path) for path in PAGES} <= set(found)
 
 
-def test_disclosures_on_the_home_page():
+def test_disclosures_in_the_llms_guide():
+    guide = (DOCS / "llms.txt").read_text(encoding="utf-8")
+    for text in (BUILDER_ADDRESS, "0.03% per fill", "can lose money"):
+        assert text in guide
+
+
+def test_home_page_redirects_to_the_live_site():
     page = (DOCS / "index.html").read_text(encoding="utf-8")
-    for text in (BUILDER_ADDRESS, "0.03% per fill", "not financial advice", "can lose money"):
-        assert text in page
-    assert not re.search(r"Telegram Stars|free trial|Try Pro|1,250", page)
+    assert len(page) < 5_000
+    assert page.count('<link rel="canonical" href="https://hypertape.tgharbor.fyi/">') == 1
+    assert re.findall(r'<meta http-equiv="refresh" content="([^"]*)">', page) == ["0; url=https://hypertape.tgharbor.fyi/"]
+    # Without a redirect, these links are all a visitor has.
+    assert re.findall(r'<a href="([^"]+)"', page) == [
+        SITE + "/", SITE + "/app/", "https://github.com/ivanEremeev00/hypertape",
+    ]  # fmt: skip
+    assert {urlsplit(url).netloc for url in re.findall(r"https?://[^\s\"'<>]+", page)} == {
+        "hypertape.tgharbor.fyi", "github.com",
+    }  # fmt: skip
+    # The policy allows exactly this script, which must run before the refresh drops the query and hash.
+    [script] = re.findall(r"<script>(.*?)</script>", page, re.DOTALL)
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    assert f"default-src 'none'; script-src 'sha256-{digest}';" in page
+    assert page.index("Content-Security-Policy") < page.index("<script>") < page.index('http-equiv="refresh"')
+
+
+@pytest.mark.parametrize("suffix", ["", "?copy=0x12#copy-bot", "?next=//evil.example#//evil.example"])
+def test_home_page_script_keeps_the_query_and_hash(suffix):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is not installed")
+    page = (DOCS / "index.html").read_text(encoding="utf-8")
+    script = re.search(r"<script>(.*?)</script>", page, re.DOTALL)[1]
+    old = json.dumps("https://ivaneremeev00.github.io/hypertape/" + suffix)
+    code = f"""const url = new URL({old});
+    const location = {{ search: url.search, hash: url.hash, replace: (to) => console.log(to) }};
+    {script}"""
+    result = subprocess.run([node, "-"], input=code, capture_output=True, text=True, check=True, timeout=20)
+    assert result.stdout.strip() == SITE + "/" + suffix

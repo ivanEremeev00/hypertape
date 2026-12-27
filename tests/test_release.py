@@ -57,25 +57,3 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn(text, guide)
         sitemap = ElementTree.parse(DOCS / "sitemap.xml")
         self.assertIn(SITE + "/llms.txt", [loc.text for loc in sitemap.findall(".//{*}loc")])
-
-    def test_discovery_markup(self):
-        page = (DOCS / "index.html").read_text(encoding="utf-8")
-        self.assertIn(SITE + "/llms.txt", page)
-        self.assertIn(REGISTRY_ID, page)
-        markup = re.search(r'<script type="application/ld\+json">(.*?)</script>', page, re.DOTALL)
-        self.assertIsNotNone(markup)
-        graph = json.loads(markup[1])["@graph"]
-        nodes = {item["@type"]: item for item in graph}
-        self.assertEqual(nodes["SoftwareApplication"]["url"], SITE + "/")
-        for question in nodes["FAQPage"]["mainEntity"]:
-            self.assertIn(f'<summary>{question["name"]}</summary>', page)
-            self.assertIn(f'<p>{question["acceptedAnswer"]["text"]}</p>', page)
-
-    def test_scanner_examples(self):
-        page = (DOCS / "index.html").read_text(encoding="utf-8")
-        scanner = page.split('<section id="scanner"', 1)[1].split("</section>", 1)[0]
-        self.assertIn("Try live example wallet", scanner)
-        addresses = re.findall(r'<button [^>]*data-addr="(0x[0-9a-fA-F]{40})"', scanner)
-        self.assertIn(len(addresses), (2, 3))
-        self.assertEqual(len(set(addresses)), len(addresses))
-        self.assertIn("https://t.me/HyperTapeHLBot?start=scanner", page)
