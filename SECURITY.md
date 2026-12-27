@@ -1,10 +1,23 @@
 # Security policy
 
-`hypertape-copy` can trade with your money, so check it before you run it. This page says what the bot can do to your account, what it connects to, and how to confirm both.
+HyperTape can trade with your money, so check it before you use it. You can run the bot in two ways, and they ask you to trust different things.
+
+| | Self-hosted CLI (`hypertape-copy`) | Hosted app ([/app/](https://hypertape.tgharbor.fyi/app/)) |
+| --- | --- | --- |
+| Main wallet key | Stays in your wallet | Stays in your wallet |
+| Agent key, which signs the trades | Created and kept on your computer | Created and kept on our server, encrypted with AES-256-GCM |
+| Withdraw or transfer funds with the agent key | Not possible | Not possible |
+| Where trading decisions run | Your computer. No HyperTape server takes part in trading | Our server |
+| Who could misuse the agent key to place losing trades | Someone who controls your computer | Someone who controls our server |
+| Can you check the running code? | Yes, with the commands below | Only the engine's source. You trust us to run it |
+
+**No external third-party security firm has audited HyperTape**, neither the bot nor the hosted app.
+
+The [hosted app](#the-hosted-app) has its own section. The verification commands, the account rules and the list of hosts below are about the self-hosted bot.
 
 ## Verify in 30 seconds
 
-Run these in a fresh clone, before you install anything. They need no wallet and no key.
+These commands check the self-hosted bot and the code in this repository. They cannot check our server. Run them in a fresh clone, before you install anything. They need no wallet and no key.
 
 ```bash
 git clone https://github.com/ivanEremeev00/hypertape && cd hypertape
@@ -36,9 +49,9 @@ node docs/test_connect.cjs    # needs Node.js, checks the connect page
 
 These checks look for known tricks. They cannot prove that the code is safe, and they do not look inside the dependencies.
 
-## What the bot can do to your account
+## What the self-hosted bot can do to your account
 
-You keep custody. The bot runs on your computer and signs with a Hyperliquid **agent key** (also called an API wallet) that it creates there. HyperTape never receives a key and has no server that takes part in your trading.
+You keep custody. The self-hosted bot runs on your computer and signs with a Hyperliquid **agent key** (also called an API wallet) that it creates there. HyperTape never receives that key, and no HyperTape server takes part in your trading.
 
 | | |
 | --- | --- |
@@ -65,7 +78,43 @@ Dry-run is the default and never reads the key. Live trading needs `mode = "live
 - **Market losses.** A price gap can take more than your daily limit.
 - **Your own trades in the same account.** Give the bot an account of its own. [Why](README.md#start-in-dry-run-5-minutes)
 
-## What it connects to
+## The hosted app
+
+The [app](https://hypertape.tgharbor.fyi/app/) runs the same `hypertape-copy` engine on our server. The server code around it, which handles sign-in, key storage and the API, is not in this repository.
+
+### What you sign
+
+Your browser wallet signs everything. Its private key and seed phrase never reach the page or our server.
+
+| Signature | When | What it allows |
+| --- | --- | --- |
+| Sign-in message (EIP-191) | Each sign-in, also for Paper Mode | Proves that you own the address. It cannot move funds or trade. |
+| `ApproveAgent` (EIP-712) | Before live trading | Lets the agent key trade for 90 days. It cannot withdraw or transfer. |
+| `ApproveBuilderFee` (EIP-712) | Before live trading | Allows a builder fee of at most 0.03% |
+
+Paper Mode needs only the sign-in and sends no real orders.
+
+### The agent key on our server
+
+- The server creates an agent key for you, and a new one when you replace it. It stores each key encrypted with AES-256-GCM. The encryption ties the key to your address and to that agent.
+- The server has to decrypt the key in memory to sign orders. Encryption protects a stolen key file. It does not protect you from someone who controls the server.
+- Such a person could place losing trades, ignoring your limits, until you remove the agent on Hyperliquid. They could not withdraw or transfer your funds with it.
+- Pausing, signing out or revoking the fee does not delete the stored key. Once you remove the agent on Hyperliquid, the key can no longer trade.
+
+The server also stores your public address, settings, bot activity and trading history.
+
+### How to stop it
+
+| Action | Where | Effect |
+| --- | --- | --- |
+| Pause | App | Stops the bot. Open positions stay open, and the bot does not manage them until you resume. |
+| Close All Positions (flatten) | App | Closes the positions the bot tracks at market price, then pauses it. |
+| Revoke the fee | App or [connect page](https://hypertape.tgharbor.fyi/connect.html) | Your wallet signs 0%. The bot opens nothing new but can still close. The agent stays approved. |
+| Remove the agent | [Hyperliquid's API page](https://app.hyperliquid.xyz/API) | Ends the key's access. The bot can then no longer close positions either, so close them first or manage them yourself. |
+
+You can do any of these at any time. Removing the agent, and closing positions by hand on Hyperliquid, work even when our server is down. To end all access, close the positions, revoke the fee and remove the agent.
+
+## What the self-hosted bot connects to
 
 | Host | Used by | For |
 | --- | --- | --- |
@@ -75,16 +124,18 @@ Dry-run is the default and never reads the key. Live trading needs `mode = "live
 
 The feed can stop new entries. It cannot start a trade or change a limit. If you set your own `feed_url`, the bot uses that host instead.
 
-The bot has no telemetry, and the website has no analytics and loads no outside scripts or fonts. As with any request, the servers see your IP address. The [connect page](docs/connect.html) enforces its list of hosts with a content security policy, which also pins the page's only script by hash.
+The self-hosted bot has no telemetry, and the website has no analytics and loads no outside scripts or fonts. As with any request, the servers see your IP address. The hosted app also sends your sign-in, settings and commands to our server at `hypertape.tgharbor.fyi`. The [connect page](docs/connect.html) enforces its list of hosts with a content security policy, which also pins the page's only script by hash.
 
 ## The builder fee
+
+The fee is the same for the self-hosted bot and the hosted app.
 
 | | |
 | --- | --- |
 | Rate | 0.03% of each live fill, on top of Hyperliquid's fee. In orders it appears as `"f": 30`, in tenths of a basis point. |
 | Paid to | `0xA166AB3eA874981B6758D110F7640aDa73974824` |
 | Approved by | your main wallet, with an EIP-712 signature that sets the maximum to 0.03% |
-| Revoked by | signing 0% on the [connect page](https://hypertape.tgharbor.fyi/connect.html), at any time |
+| Revoked by | signing 0% on the [connect page](https://hypertape.tgharbor.fyi/connect.html) or in the hosted app, at any time |
 
 Address and rate are fixed in [`constants.py`](src/hypertape_copy/constants.py), and the bot rejects a config with other values. Read what your account has approved (`30` means 0.03%, `0` means nothing):
 
@@ -95,7 +146,7 @@ curl -s https://api.hyperliquid.xyz/info -H 'Content-Type: application/json' \
 
 ## A live test you can look up
 
-On 26 December 2026 we opened and closed a small position on mainnet. Both orders were signed by an agent key.
+On 26 December 2026 we opened and closed a small position on mainnet. Both orders were signed by an agent key of the self-hosted bot.
 
 | | |
 | --- | --- |
@@ -113,7 +164,7 @@ curl -s https://rpc.hyperliquid.xyz/explorer -H 'Content-Type: application/json'
 
 It shows that signing, the fee and the close work on mainnet. It says nothing about profit.
 
-Before release, the bot's code also went through four rounds of review by an AI model, and the last one left no open finding of high or medium severity. No outside security firm has audited it.
+Before release, the bot's code also went through four rounds of review by an AI model, and the last one left no open finding of high or medium severity. That review is not an audit. No external third-party security firm has audited HyperTape.
 
 ## Report a vulnerability
 
@@ -124,4 +175,4 @@ Please do not post details in public first.
 
 Tell us the version or commit, what an attacker could do, and how to reproduce it. Never send a private key or seed phrase. We will never ask for one.
 
-Fixes go into the latest release and `main`. If a bug puts funds at risk, stop the bot with `hypertape-copy kill` and remove its agent on Hyperliquid's API page. Open positions stay open until you close them.
+Fixes go into the latest release and `main`. If a bug puts funds at risk, stop the bot with `hypertape-copy kill`, or with Pause in the hosted app, and remove its agent on Hyperliquid's API page. Open positions stay open until you close them.
