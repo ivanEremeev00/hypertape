@@ -73,6 +73,17 @@ class ReleaseTests(unittest.TestCase):
         title = "# Hyperliquid Copy Trading Bot & MCP Server (HyperTape / CopyHarbor)"
         self.assertEqual(lines[:4], [title, "", sentence, ""])
 
+    def test_readme_links_work_on_pypi(self):
+        """PyPI shows the README without the repository, so relative links and images break there."""
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        targets = re.findall(r"\]\(([^)\s]+)\)", readme)
+        self.assertEqual([t for t in targets if not t.startswith(("https://", "#"))], [])
+        repo = r"https://(?:github\.com/ivanEremeev00/hypertape/blob|raw\.githubusercontent\.com/ivanEremeev00/hypertape)/main/"
+        files = [m[1] for t in targets if (m := re.fullmatch(repo + r"([^#]+)(?:#.*)?", t))]
+        self.assertTrue(files)
+        for name in files:
+            self.assertTrue((ROOT / name).is_file(), name)
+
     def test_llms_guide_and_sitemap(self):
         guide = (DOCS / "llms.txt").read_text(encoding="utf-8")
         for text in (SITE + "/mcp", REGISTRY_ID, "@HyperTapeHLBot", "?start=web", "@HyperTapeHL", *mcp.TOOLS):

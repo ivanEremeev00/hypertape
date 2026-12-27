@@ -173,7 +173,7 @@ class ToolTests(unittest.TestCase):
                 with self.subTest(tool=name, address=address):
                     data = self.tool(name.removeprefix("hyperliquid_"), **({"address": address} if wallet else {}))
                     if wallet:
-                        self.assertEqual(data["wallet_report_url"], f"https://copy.tgharbor.fyi/wallets/{lower}/")
+                        self.assertEqual(data["wallet_report_url"], f"https://copy.tgharbor.fyi/scanner/?address={lower}")
                         self.assertEqual(
                             data["copy_app_url"], f"https://copy.tgharbor.fyi/app/?wallets={lower}&mode=paper"
                         )

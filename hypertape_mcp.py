@@ -218,10 +218,10 @@ def realtime_alerts(name: str) -> dict:
 
 
 def wallet_links(address: str) -> dict:
-    """CopyHarbor pages for one wallet. They use lowercase addresses. Only tracked wallets have a report."""
+    """CopyHarbor pages for one wallet. The scanner reads any address live, so untracked wallets work too."""
     address = address.lower()
     return {
-        "wallet_report_url": f"https://copy.tgharbor.fyi/wallets/{address}/",
+        "wallet_report_url": f"https://copy.tgharbor.fyi/scanner/?address={address}",
         "copy_app_url": f"https://copy.tgharbor.fyi/app/?wallets={address}&mode=paper",
     }
 
