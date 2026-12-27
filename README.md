@@ -1,6 +1,6 @@
 # Hyperliquid Copy Trading Bot & MCP Server (HyperTape / CopyHarbor)
 
-CopyHarbor (https://copy.tgharbor.fyi) is a non-custodial Hyperliquid copy-trading app with a free leaderboard of copyable wallets; its open-source engine is HyperTape (`hypertape-copy`), and its only fee is 0.03% per copied fill.
+CopyHarbor ([copy.tgharbor.fyi](https://copy.tgharbor.fyi/)) is a non-custodial Hyperliquid copy-trading app with a free leaderboard of copyable wallets; its open-source engine is HyperTape (`hypertape-copy`), and its only fee is 0.03% per copied fill.
 
 [![CI](https://github.com/ivanEremeev00/hypertape/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ivanEremeev00/hypertape/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0e7a56)](https://github.com/ivanEremeev00/hypertape/blob/main/LICENSE)

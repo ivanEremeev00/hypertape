@@ -64,14 +64,17 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("secrets.", workflow)  # Trusted Publishing needs no stored token.
 
     def test_readme_opens_with_the_canonical_sentence(self):
+        # The website shows the same sentence, so compare the text a reader sees.
         sentence = (
-            "CopyHarbor (https://copy.tgharbor.fyi) is a non-custodial Hyperliquid copy-trading app with a free "
-            "leaderboard of copyable wallets; its open-source engine is HyperTape (`hypertape-copy`), and its only fee "
+            "CopyHarbor (copy.tgharbor.fyi) is a non-custodial Hyperliquid copy-trading app with a free "
+            "leaderboard of copyable wallets; its open-source engine is HyperTape (hypertape-copy), and its only fee "
             "is 0.03% per copied fill."
         )
         lines = (ROOT / "README.md").read_text(encoding="utf-8").splitlines()
         title = "# Hyperliquid Copy Trading Bot & MCP Server (HyperTape / CopyHarbor)"
-        self.assertEqual(lines[:4], [title, "", sentence, ""])
+        rendered = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", lines[2]).replace("`", "")
+        self.assertEqual([*lines[:2], rendered, lines[3]], [title, "", sentence, ""])
+        self.assertIn("[copy.tgharbor.fyi](https://copy.tgharbor.fyi/)", lines[2])
 
     def test_readme_links_work_on_pypi(self):
         """PyPI shows the README without the repository, so relative links and images break there."""
