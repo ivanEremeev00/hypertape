@@ -18,7 +18,7 @@ import hypertape_mcp as mcp
 BODY_LIMIT = 64 * 1024
 MCP_PATHS = ("/mcp", "/mcp/")
 ORIGIN = re.compile(
-    r"https://hypertape\.tgharbor\.fyi|https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?",
+    r"https://(?:copy|hypertape)\.tgharbor\.fyi|https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?",
     re.IGNORECASE,
 )
 

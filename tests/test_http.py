@@ -59,8 +59,21 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(headers["Access-Control-Allow-Methods"], "GET, POST, OPTIONS")
         self.assertEqual(headers["Access-Control-Allow-Headers"],
                          "Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version")
-        self.assertEqual(self.request(rpc("ping"), Origin="https://hypertape.tgharbor.fyi")[0], 200)
-        self.assertEqual(self.request(rpc("ping"), Origin="https://localhost.invalid")[0], 403)
+        for origin, want in (
+            ("https://copy.tgharbor.fyi", 200),
+            ("https://hypertape.tgharbor.fyi", 200),
+            ("http://127.0.0.1:6274", 200),
+            ("https://evil.example", 403),
+            ("https://localhost.invalid", 403),
+            ("http://copy.tgharbor.fyi", 403),
+            ("https://copy.tgharbor.fyi.evil.example", 403),
+            ("https://evil-copy.tgharbor.fyi", 403),
+            ("https://copyxtgharbor.fyi", 403),
+            ("https://other.tgharbor.fyi", 403),
+            ("null", 403),
+        ):
+            with self.subTest(origin=origin):
+                self.assertEqual(self.request(rpc("ping"), Origin=origin)[0], want)
 
     def test_initialize_then_stateless_and_session_calls(self):
         status, headers, reply = self.request(rpc("initialize", protocolVersion="2025-03-26"), path="/mcp/")
