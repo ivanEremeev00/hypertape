@@ -54,6 +54,7 @@ class CopyabilityTests(unittest.TestCase):
                 self.assertIn(data["copyability_score"], range(101))
                 self.assertTrue(data["verdict_summary"])
                 self.assertIn("@HyperTapeHLBot", data["next_step"])
+                self.assertIn("https://copy.tgharbor.fyi/scanner/", data["next_step"])
                 self.assertEqual(data["fills_analyzed"], len(fills))
 
     def test_boundaries(self):

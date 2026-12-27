@@ -22,6 +22,7 @@ from hypertape_copy.engine import MIN_LEADER_EQUITY
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 SITE = "https://hypertape.tgharbor.fyi"
+APP = "https://copy.tgharbor.fyi"  # CopyHarbor, where docs/index.html redirects
 PAGES = sorted(DOCS.rglob("*.html"))
 INDEXED = [path for path in PAGES if path.name != "connect.html"]
 # Sections of the old home page that other pages link to. docs/index.html forwards them to the live site.
@@ -159,7 +160,7 @@ def test_pages_load_nothing_from_other_hosts(path):
 @pytest.mark.parametrize("path", INDEXED, ids=name)
 def test_metadata(path):
     page = path.read_text(encoding="utf-8")
-    url = SITE + url_path(path)
+    url = (APP if path == DOCS / "index.html" else SITE) + url_path(path)
     assert f'<link rel="canonical" href="{url}">' in page and f'<meta property="og:url" content="{url}">' in page
     title = unescape(re.search(r"<title>(.*?)</title>", page)[1])
     description = unescape(re.search(r'<meta name="description" content="([^"]+)"', page)[1])
@@ -199,14 +200,14 @@ def test_disclosures_in_the_llms_guide():
 def test_home_page_redirects_to_the_live_site():
     page = (DOCS / "index.html").read_text(encoding="utf-8")
     assert len(page) < 5_000
-    assert page.count('<link rel="canonical" href="https://hypertape.tgharbor.fyi/">') == 1
-    assert re.findall(r'<meta http-equiv="refresh" content="([^"]*)">', page) == ["0; url=https://hypertape.tgharbor.fyi/"]
+    assert page.count('<link rel="canonical" href="https://copy.tgharbor.fyi/">') == 1
+    assert re.findall(r'<meta http-equiv="refresh" content="([^"]*)">', page) == ["0; url=https://copy.tgharbor.fyi/"]
     # Without a redirect, these links are all a visitor has.
     assert re.findall(r'<a href="([^"]+)"', page) == [
-        SITE + "/", SITE + "/app/", "https://github.com/ivanEremeev00/hypertape",
+        APP + "/", APP + "/app/", "https://github.com/ivanEremeev00/hypertape",
     ]  # fmt: skip
     assert {urlsplit(url).netloc for url in re.findall(r"https?://[^\s\"'<>]+", page)} == {
-        "hypertape.tgharbor.fyi", "github.com",
+        "copy.tgharbor.fyi", "github.com",
     }  # fmt: skip
     # The policy allows exactly this script, which must run before the refresh drops the query and hash.
     [script] = re.findall(r"<script>(.*?)</script>", page, re.DOTALL)
@@ -227,4 +228,4 @@ def test_home_page_script_keeps_the_query_and_hash(suffix):
     const location = {{ search: url.search, hash: url.hash, replace: (to) => console.log(to) }};
     {script}"""
     result = subprocess.run([node, "-"], input=code, capture_output=True, text=True, check=True, timeout=20)
-    assert result.stdout.strip() == SITE + "/" + suffix
+    assert result.stdout.strip() == APP + "/" + suffix

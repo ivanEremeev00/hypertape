@@ -149,7 +149,7 @@ class ToolTests(unittest.TestCase):
                 self.assertEqual(alerts["public_channel"], "https://t.me/HyperTapeHL")
                 self.assertIn("@HyperTapeHLBot", alerts["note"])
                 if wallet:
-                    self.assertEqual(alerts["web_scanner"], "https://hypertape.tgharbor.fyi/#scanner")
+                    self.assertEqual(alerts["web_scanner"], "https://copy.tgharbor.fyi/scanner/")
                     self.assertIn("watchlists", alerts["note"])
                 else:
                     self.assertNotIn("web_scanner", alerts)

@@ -4,7 +4,7 @@ from statistics import median
 
 NEXT_STEP = (
     "For real-time Telegram alerts filtered by copyability, open @HyperTapeHLBot "
-    "(https://t.me/HyperTapeHLBot) or scan live at https://hypertape.tgharbor.fyi/#scanner"
+    "(https://t.me/HyperTapeHLBot) or scan live at https://copy.tgharbor.fyi/scanner/"
 )
 
 

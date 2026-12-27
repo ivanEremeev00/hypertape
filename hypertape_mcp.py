@@ -210,7 +210,7 @@ def realtime_alerts(name: str) -> dict:
         "public_channel": "https://t.me/HyperTapeHL",
     }
     if name.startswith("hyperliquid_wallet_"):
-        links["web_scanner"] = "https://hypertape.tgharbor.fyi/#scanner"
+        links["web_scanner"] = "https://copy.tgharbor.fyi/scanner/"
         links["note"] = "Get <3s copyable-only Telegram whale alerts & custom watchlists in @HyperTapeHLBot"
     else:
         links["note"] = "Live Hyperliquid smart-money pulses, copyable whale alerts & liquidation radar in @HyperTapeHLBot"

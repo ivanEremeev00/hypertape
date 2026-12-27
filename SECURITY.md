@@ -1,17 +1,19 @@
 # Security policy
 
-HyperTape can trade with your money, so check it before you use it. You can run the bot in two ways, and they ask you to trust different things.
+This policy covers [CopyHarbor](https://copy.tgharbor.fyi/), the hosted copy-trading app, and this repository, which holds its open-source engine `hypertape-copy` and the read-only MCP server `io.github.ivanEremeev00/hypertape`. The app was called HyperTape until December 2026, and the repository and packages keep that name.
 
-| | Self-hosted CLI (`hypertape-copy`) | Hosted app ([/app/](https://hypertape.tgharbor.fyi/app/)) |
+The bot can trade with your money, so check it before you use it. You can run it in two ways, and they ask you to trust different things.
+
+| | Self-hosted CLI (`hypertape-copy`) | CopyHarbor hosted app ([/app/](https://copy.tgharbor.fyi/app/)) |
 | --- | --- | --- |
 | Main wallet key | Stays in your wallet | Stays in your wallet |
 | Agent key, which signs the trades | Created and kept on your computer | Created and kept on our server, encrypted with AES-256-GCM |
 | Withdraw or transfer funds with the agent key | Not possible | Not possible |
-| Where trading decisions run | Your computer. No HyperTape server takes part in trading | Our server |
+| Where trading decisions run | Your computer. None of our servers takes part in trading | Our server |
 | Who could misuse the agent key to place losing trades | Someone who controls your computer | Someone who controls our server |
 | Can you check the running code? | Yes, with the commands below | Only the engine's source. You trust us to run it |
 
-**No external third-party security firm has audited HyperTape**, neither the bot nor the hosted app.
+**No external third-party security firm has audited CopyHarbor or HyperTape**, neither the bot nor the hosted app.
 
 The [hosted app](#the-hosted-app) has its own section. The verification commands, the account rules and the list of hosts below are about the self-hosted bot.
 
@@ -51,7 +53,7 @@ These checks look for known tricks. They cannot prove that the code is safe, and
 
 ## What the self-hosted bot can do to your account
 
-You keep custody. The self-hosted bot runs on your computer and signs with a Hyperliquid **agent key** (also called an API wallet) that it creates there. HyperTape never receives that key, and no HyperTape server takes part in your trading.
+You keep custody. The self-hosted bot runs on your computer and signs with a Hyperliquid **agent key** (also called an API wallet) that it creates there. We never receive that key, and none of our servers takes part in your trading.
 
 | | |
 | --- | --- |
@@ -80,7 +82,7 @@ Dry-run is the default and never reads the key. Live trading needs `mode = "live
 
 ## The hosted app
 
-The [app](https://hypertape.tgharbor.fyi/app/) runs the same `hypertape-copy` engine on our server. The server code around it, which handles sign-in, key storage and the API, is not in this repository.
+The [CopyHarbor app](https://copy.tgharbor.fyi/app/) runs the same `hypertape-copy` engine on our server. The server code around it, which handles sign-in, key storage and the API, is not in this repository.
 
 ### What you sign
 
@@ -120,17 +122,17 @@ The server also stores your public address, settings, bot activity and trading h
 | Pause | App | Stops the bot. Open positions stay open, and the bot does not manage them until you resume. |
 | Close All Positions (flatten) | App | Stops the bot first, then tries to close the positions it tracks with reduce-only immediate-or-cancel orders. These can fill partly or fail. Whatever remains stays open, and the bot does not manage it. |
 | Revoke the builder fee | App or [connect page](https://hypertape.tgharbor.fyi/connect.html) | Your wallet signs 0%. The bot opens nothing new but can still close, without the builder fee. The agent stays approved. |
-| Remove the agent `hypertape-cloud` | [Hyperliquid's API page](https://app.hyperliquid.xyz/API), not the app | Ends the key's access. The bot can then no longer close positions either, so close them first or manage them yourself. |
+| Remove the agent `copyharbor` | [Hyperliquid's API page](https://app.hyperliquid.xyz/API), not the app | Ends the key's access. The bot can then no longer close positions either, so close them first or manage them yourself. |
 
 **Check the result of Close All before you remove the agent.** Look at your positions and open orders on Hyperliquid. If something is left, run Close All again or close it there by hand.
 
-The hosted agent is named `hypertape-cloud`. The self-hosted bot's agent is named `hypertape-copy`, so remove the one you mean. Hyperliquid replaces an agent when you approve another one with the same name.
+The hosted agent is named `copyharbor`. Before the app was renamed it was `hypertape-cloud`, and approving the new one does not remove the old one. If Hyperliquid lists both, remove both. The self-hosted bot's agent is named `hypertape-copy`, so remove the one you mean. Hyperliquid replaces an agent when you approve another one with the same name.
 
 To end all access, in this order:
 
 1. Press Close All Positions and check on Hyperliquid that no position or order of the bot is left.
 2. Revoke the builder fee in the app.
-3. Remove `hypertape-cloud` on Hyperliquid's API page.
+3. Remove `copyharbor` on Hyperliquid's API page, and `hypertape-cloud` if it is listed.
 
 Removing the agent and closing positions by hand on Hyperliquid work even when our server is down.
 
@@ -144,7 +146,7 @@ Removing the agent and closing positions by hand on Hyperliquid work even when o
 
 The feed can stop new entries. It cannot start a trade or change a limit. If you set your own `feed_url`, the bot uses that host instead.
 
-The self-hosted bot has no telemetry, and the website has no analytics and loads no outside scripts or fonts. As with any request, the servers see your IP address. The hosted app also sends your sign-in, settings and commands to our server at `hypertape.tgharbor.fyi`. The [connect page](docs/connect.html) enforces its list of hosts with a content security policy, which also pins the page's only script by hash.
+The self-hosted bot has no telemetry, and the website has no analytics and loads no outside scripts or fonts. As with any request, the servers see your IP address. The hosted app also sends your sign-in, settings and commands to our server at `copy.tgharbor.fyi`. The [connect page](docs/connect.html) enforces its list of hosts with a content security policy, which also pins the page's only script by hash.
 
 ## The builder fee
 
@@ -184,7 +186,7 @@ curl -s https://rpc.hyperliquid.xyz/explorer -H 'Content-Type: application/json'
 
 It shows that signing, the fee and the close work on mainnet. It says nothing about profit.
 
-Before release, the bot's code also went through four rounds of review by an AI model, and the last one left no open finding of high or medium severity. That review is not an audit. No external third-party security firm has audited HyperTape.
+Before release, the bot's code also went through four rounds of review by an AI model, and the last one left no open finding of high or medium severity. That review is not an audit. No external third-party security firm has audited CopyHarbor or HyperTape.
 
 ## Report a vulnerability
 
