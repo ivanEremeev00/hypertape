@@ -339,6 +339,18 @@ Check `curl http://127.0.0.1:8788/healthz` and point your MCP client to `http://
 
 The HTTP server caps JSON bodies at 64 KiB, limits each IP to 60 calls in a rolling minute (a copy plan counts one per listed wallet in the feed and two per other wallet), and shares upstream results for 15 seconds. The upstream timeout is 12 seconds. All clients together may use 80 of the 1,200 request weight that Hyperliquid allows an IP address each minute. `HYPERTAPE_MCP_MAX_WEIGHT_PER_MIN` changes that. The server reserves the most a request can weigh and frees the rest when the answer has fewer fills. A fill history can weigh 120, more than the default cap, so it is requested only when nothing else counted in the last minute. Checking one wallet outside the feed can weigh 144, so with the default cap a wallet with more than about 700 recent fills can come back as `CHECK_FAILED`. Set the cap to 144 or more to check every wallet. Above the cap, a tool returns a busy error with the seconds to wait, and a copy plan excludes the wallet as `CHECK_FAILED`. Cached answers and local stdio do not count. Browser origins are restricted to `https://copy.tgharbor.fyi`, `https://hypertape.tgharbor.fyi` and loopback. Keep the listener private behind a trusted TLS proxy that strips or overwrites incoming `CF-Connecting-IP` and `X-Forwarded-For` headers before forwarding requests.
 
+## Custom Hyperliquid Bots & MCP Servers
+
+HyperTape and CopyHarbor are built by [TG Harbor](https://tgharbor.fyi/), which also takes fixed-scope custom engineering projects from $800. You get a fixed price before work starts. A first version takes from a few days to two weeks, and you get the full source code.
+
+- [Hyperliquid trading and execution bots](https://tgharbor.fyi/services/hyperliquid-trading-bots/): alert and signal bots from $800 (3–5 days), trading and copy bots from $1,500 (5–10 days).
+- [MCP servers and AI-agent integrations](https://tgharbor.fyi/services/mcp-server-development/): from $1,500 (5–10 days).
+- [Telegram bots and Mini Apps](https://tgharbor.fyi/services/telegram-bots-mini-apps/): from $800 (3–5 days).
+
+Contact: [project form](https://tgharbor.fyi/#contact), [@ivanzhaks](https://t.me/ivanzhaks) on Telegram, or main@tgharbor.fyi.
+
+---
+
 [MIT License](https://github.com/ivanEremeev00/hypertape/blob/main/LICENSE) · [Live web scanner](https://copy.tgharbor.fyi/scanner/) · [@HyperTapeHLBot](https://t.me/HyperTapeHLBot) · [@HyperTapeHL](https://t.me/HyperTapeHL)
 
 ---
