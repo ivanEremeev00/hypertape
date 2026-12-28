@@ -34,6 +34,7 @@ SYNC_MS = 300_000  # read the fill history at least this often, even if nothing 
 GAP_MS = 300_000  # after this long without a good read, a leader is treated as after a restart
 MIN_LEADER_EQUITY = Decimal(1000)
 META_S = 600
+MARKS_MS = 10_000  # request mark prices, or look at mid prices instead, at most this often
 APPROVAL_S = 3600
 RETRY_S = 60
 HEADROOM = Decimal("0.9")  # fill caps to 90%, so an ordinary price move does not trip the breach halt
@@ -125,6 +126,8 @@ class Engine:
         self._exit_after: dict[str, int] = {}
         self._entry_after: dict[str, int] = {}
         self._leverage_set: set[str] = set()
+        self._marks_ms = 0  # when mark prices were last requested, or mid prices used instead
+        self._mid_hits: dict[str, tuple[str, str]] = {}  # side and stop that the mid price reached last time
         self._said: dict[str, str] = {}
 
     # Logging that does not repeat every tick
@@ -346,24 +349,67 @@ class Engine:
 
     def _run_stops(self) -> set[str]:
         """Close what reached its stop-loss or take-profit. Return the coins that were tried."""
-        config, state = self.config, self.state
-        for coin, item in state.owned().items():
-            if self._stopped(coin) or coin in self._view.frozen:
-                continue  # already closing, or its entry price is not certain
-            move = price_move_pct(item.szi, item.entry_px, self._view.mids.get(coin))
-            reason = stop_reason(move, config.stop_loss_pct, config.take_profit_pct)
-            if reason:
-                side = "long" if item.szi > 0 else "short"
-                state.latch_exit(coin, side, reason, move)
-                log.warning(
-                    "ALERT: %s %+.1f%% hit on %s. Closing the bot's %s. It opens no new %s there until the leaders "
-                    "close or flip", "Stop-Loss" if reason == "stop_loss" else "Take-Profit", move, coin, side, side,
-                )  # fmt: skip
+        state = self.state
+        self._find_stops()
         stopped = {coin for coin in state.owned() if self._stopped(coin)}
         for coin in sorted(stopped):
             with self.info.priority(CRITICAL):
                 self._guarded(self._exit, coin)
         return stopped
+
+    def _find_stops(self) -> None:
+        """Latch every position whose mark price reached a stop.
+
+        A live account's positions come with it, so it costs nothing. Paper positions need a request for it.
+        Without a mark price the mid price decides, but only if it reached the same stop twice in a row. One
+        order can move the mid price of a thin book.
+        """
+        config, state, now = self.config, self.state, self.state.clock_ms()
+        if config.stop_loss_pct is None and config.take_profit_pct is None:
+            return
+        # Not those that are already closing, have no certain entry price, or cannot be traded without a price.
+        watched = {
+            coin: item for coin, item in state.owned().items()
+            if not self._stopped(coin) and coin not in self._view.frozen and coin in self._view.mids
+        }  # fmt: skip
+        own = self._own.positions
+        marks = {coin: own[coin].mark_px for coin in watched if coin in own and own[coin].mark_px}
+        unmarked = watched.keys() - marks.keys()
+        before, self._mid_hits = self._mid_hits, {}
+        if unmarked and 0 <= now - self._marks_ms < MARKS_MS:
+            self._mid_hits = {coin: hit for coin, hit in before.items() if coin in unmarked}
+            watched = {coin: item for coin, item in watched.items() if coin in marks}
+        elif unmarked:
+            self._marks_ms = now
+            if not self.executor.live:
+                marks |= self._read_marks()
+        for coin, item in watched.items():
+            move = price_move_pct(item.szi, item.entry_px, marks.get(coin, self._view.mids[coin]))
+            reason = stop_reason(move, config.stop_loss_pct, config.take_profit_pct)
+            if not reason:
+                continue
+            side = "long" if item.szi > 0 else "short"
+            if coin not in marks and before.get(coin) != (side, reason):
+                self._mid_hits[coin] = (side, reason)
+                log.warning("%s has no mark price, and its mid price reached a stop. Checking once more", coin)
+                continue
+            state.latch_exit(coin, side, reason, move)
+            log.warning(
+                "ALERT: %s %+.1f%% hit on %s. Closing the bot's %s. It opens no new %s there until the leaders "
+                "close or flip", "Stop-Loss" if reason == "stop_loss" else "Take-Profit", move, coin, side, side,
+            )  # fmt: skip
+
+    def _read_marks(self) -> dict[str, Decimal]:
+        """All mark prices. The same answer has the asset list, so that needs no request of its own."""
+        try:
+            with self.info.priority(MANAGE):
+                self.assets, marks = self.info.markets()
+        except ApiError as error:
+            self._say("marks", f"Cannot read mark prices ({error}). Stops use the mid price, confirmed twice")
+            return {}
+        self._assets_at = time.monotonic()
+        self._unsay("marks")
+        return marks
 
     def _stopped(self, coin: str) -> bool:
         """Whether a stop is still closing the bot's position. That does not depend on any leader."""

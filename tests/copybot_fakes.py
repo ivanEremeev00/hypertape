@@ -26,6 +26,7 @@ class World:
     def __init__(self):
         self.now = T0
         self.mids = {"BTC": D(50000), "ETH": D(2000), "SOL": D(50)}
+        self.marks = {}  # mark prices that differ from the mid price. None means there is none
         self.meta = [("BTC", 5, 40), ("ETH", 4, 25), ("SOL", 2, 20)]
         self.positions = {ACCOUNT: {}, LEADER: {}, LEADER2: {}}
         self.entries = {}  # average entry prices of the bot's account
@@ -99,8 +100,16 @@ class World:
     def info_meta(self, user, body):
         return {"universe": [{"name": n, "szDecimals": s, "maxLeverage": m} for n, s, m in self.meta]}
 
+    def info_metaAndAssetCtxs(self, user, body):
+        marks = [self.marks.get(name, self.mids.get(name)) for name, _, _ in self.meta]
+        return [self.info_meta(user, body), [{"markPx": None if mark is None else str(mark)} for mark in marks]]
+
     def info_userAbstraction(self, user, body):
         return self.modes.get(user, "default")
+
+    def value_px(self, user, coin):
+        """Positions are valued at the mark price. Zero stands for an answer without a usable value."""
+        return D(self.marks.get(coin, self.mids[coin]) or 0) if user == ACCOUNT else self.mids[coin]
 
     def info_clearinghouseState(self, user, body):
         if user == ACCOUNT and self.frozen_account:
@@ -111,13 +120,13 @@ class World:
                 "position": {
                     "coin": coin, "szi": str(size), "unrealizedPnl": "0.0",
                     "entryPx": f"{self.entries[coin] if user == ACCOUNT else self.mids[coin]:.6g}",
-                    "positionValue": str(abs(size) * self.mids[coin]),
+                    "positionValue": str(abs(size) * self.value_px(user, coin)),
                     "leverage": {"type": "isolated", "value": self.leverage.get(coin, 3)},
                 },
             }
             for coin, size in self.positions[user].items()
         ]  # fmt: skip
-        notional = sum((abs(s) * self.mids[c] for c, s in self.positions[user].items()), D(0))
+        notional = sum((abs(s) * self.value_px(user, c) for c, s in self.positions[user].items()), D(0))
         summary = {"accountValue": str(self.equity[user]), "totalNtlPos": str(notional)}
         return {"marginSummary": summary, "assetPositions": rows, "time": self.data_time.get(user, self.now)}
 

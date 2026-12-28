@@ -55,7 +55,7 @@ class HTTPTests(unittest.TestCase):
     def test_health_and_discovery(self):
         status, _, info = self.request(method="GET", path="/healthz")
         self.assertEqual(status, 200)
-        self.assertEqual(info, {"status": "ok", "server": "hypertape-mcp", "version": "1.4.0", "tools": 8})
+        self.assertEqual(info, {"status": "ok", "server": "hypertape-mcp", "version": "1.4.1", "tools": 8})
         for method in ("GET", "DELETE"):
             status, headers, _ = self.request(method=method)
             self.assertEqual(status, 405)
@@ -120,7 +120,7 @@ class HTTPTests(unittest.TestCase):
         status, headers, reply = self.request(rpc("initialize", protocolVersion="2025-03-26"), path="/mcp/")
         self.assertEqual(status, 200)
         self.assertEqual(reply["result"]["protocolVersion"], "2025-03-26")
-        self.assertEqual(reply["result"]["serverInfo"]["version"], "1.4.0")
+        self.assertEqual(reply["result"]["serverInfo"]["version"], "1.4.1")
         session = {"Mcp-Session-Id": headers["Mcp-Session-Id"], "MCP-Protocol-Version": "2025-03-26"}
         status, headers, data = self.request({"jsonrpc": "2.0", "method": "notifications/initialized"}, **session)
         self.assertEqual((status, headers["Content-Length"], data), (202, "0", None))
@@ -187,9 +187,9 @@ class HTTPTests(unittest.TestCase):
 
     def test_all_clients_together_stay_under_the_weight_cap(self):
         """Every client has its own IP address and ten new wallets, and all of them ask at once."""
-        weights = {"userFills": 120, "userAbstraction": 20, "clearinghouseState": 2, "spotClearinghouseState": 2}
+        weights = {"userFills": 40, "userAbstraction": 20, "clearinghouseState": 2, "spotClearinghouseState": 2}
         fills = [{"time": i * 86_400_000, "coin": "BTC", "dir": "Open Long", "px": "1", "sz": "1", "closedPnl": "0"}
-                 for i in range(2000)]  # the largest answer, so no weight is released
+                 for i in range(400)]  # 40 of the 120 reserved
         answers = {
             "userFills": fills, "userAbstraction": "unifiedAccount",
             "clearinghouseState": {"marginSummary": {"accountValue": "0"}, "assetPositions": []},
@@ -209,7 +209,7 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(status, 200)
             return reply["result"]["structuredContent"]
 
-        self.assertEqual(self.server.cache.budget.limit, 150)
+        self.assertEqual(self.server.cache.budget.limit, 80)
         with (patch("hypertape_http.monotonic", return_value=1000.0) as clock,
               patch("hypertape_mcp.post_info", side_effect=upstream), ThreadPoolExecutor(8) as pool):
             client = 1
@@ -224,8 +224,8 @@ class HTTPTests(unittest.TestCase):
                     self.assertEqual({w["reason_code"] for w in item["excluded_wallets"]}, {"CHECK_FAILED"})
                     self.assertEqual(item["hosted_launch_url"] is None, not item["eligible_wallets"])
         for start, _ in sent:
-            self.assertLessEqual(sum(w for at, w in sent if start <= at < start + 60), 150)
-        self.assertEqual(sum(w for _, w in sent), 3 * 144)
+            self.assertLessEqual(sum(w for at, w in sent if start <= at < start + 60), 80)
+        self.assertEqual(sum(w for _, w in sent), 3 * 64)
 
     @patch("hypertape_mcp.post_info")
     def test_a_busy_server_answers_without_calling_upstream(self, upstream):
@@ -260,6 +260,49 @@ class HTTPTests(unittest.TestCase):
             with budget.spend(150):
                 pass
         self.assertEqual(budget.running, 0)
+
+    def test_a_request_above_the_cap_runs_alone(self):
+        budget = WeightBudget(80)
+        with patch("hypertape_http.monotonic", return_value=0) as now:
+            with budget.spend(120) as settle:
+                for weight in (2, 120):
+                    with self.assertRaisesRegex(BusyError, "in 60 seconds"), budget.spend(weight):
+                        self.fail("must not run")
+                settle(22)
+            now.return_value = 10
+            with budget.spend(58):  # what is left once the real weight is known
+                pass
+            with self.assertRaises(BusyError), budget.spend(1):
+                self.fail("must not run")
+            now.return_value = 60  # the first is gone, but the second still counts
+            with self.assertRaisesRegex(BusyError, "in 10 seconds"), budget.spend(120):
+                self.fail("must not run")
+            now.return_value = 70
+            with budget.spend(120):  # a full answer blocks the rest of its minute
+                pass
+            with self.assertRaisesRegex(BusyError, "in 60 seconds"), budget.spend(1):
+                self.fail("must not run")
+        self.assertEqual(budget.running, 0)
+
+    def test_heavy_requests_in_parallel_never_overlap(self):
+        budget, sent = WeightBudget(80), []
+
+        def ask(weight):
+            try:
+                with budget.spend(weight):
+                    sent.append(weight)
+            except BusyError:
+                pass
+
+        with ThreadPoolExecutor(16) as pool:
+            list(pool.map(ask, [120, 2, 20, 120] * 200))
+        self.assertTrue(sent == [120] or 120 not in sent and sum(sent) <= 80, sent)
+
+    @patch("hypertape_mcp.post_info")
+    def test_wallet_fills_work_with_the_default_cap(self, upstream):
+        upstream.return_value = []
+        message = rpc("tools/call", name="hyperliquid_wallet_fills", arguments={"address": ADDRESS})
+        self.assertFalse(self.request(message)[2]["result"].get("isError"))
 
     def test_unused_weight_is_released_after_the_answer(self):
         cache = InfoCache(WeightBudget(150))

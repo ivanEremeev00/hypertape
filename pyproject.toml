@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hypertape-mcp"
-version = "1.4.0"
+version = "1.4.1"
 description = "Read-only Hyperliquid wallet and market data over MCP (stdio and Streamable HTTP) and the command line"
 readme = "README.md"
 license = "MIT"

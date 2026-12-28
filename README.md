@@ -176,7 +176,7 @@ These settings go at the top of `config.toml`, before `[limits]`. `init` also ta
 | `stop_loss_pct` | off | 1 to 95. Closes a position when the price moves this many percent against its average entry |
 | `take_profit_pct` | off | 1 to 500. The same for a move in your favor |
 
-Both percentages are price moves, not returns on margin: at 3x leverage, a 5% stop costs about 15% of the margin. The bot compares the mid price on every pass, about every 15 seconds while it runs. It places no stop order on Hyperliquid, so **a stopped bot has no stop-loss**, and a gap can close worse than the set value.
+Both percentages are price moves, not returns on margin: at 3x leverage, a 5% stop costs about 15% of the margin. The bot compares the mark price on every pass, about every 15 seconds while it runs. For a live account it comes with the positions. If Hyperliquid gives no mark price, it uses the mid price, and closes only if two checks in a row reach the stop. It places no stop order on Hyperliquid, so **a stopped bot has no stop-loss**, and a gap can close worse than the set value.
 
 A stop closes only the bot's own share of a position, reduce-only. **That side of the coin then stays closed while the leaders still hold it**, also after a restart. New entries are possible again once they are flat or on the other side. `flatten` and a change of the leaders or the direction also clear the block, and then only later leader changes are traded. `hypertape-copy status` lists active blocks, as `triggered_exits` with `--json`.
 
@@ -219,7 +219,7 @@ There is no telemetry. The bot contacts Hyperliquid and, with `feed_leaders` or 
 
 Ask your agent *“How long does this wallet hold positions, and how quickly would I have to react to its trades?”* Include a public wallet address.
 
-**HyperTape MCP v1.4.0** supports remote Streamable HTTP and local stdio. Both offer eight read-only tools without API keys or wallet connections. They query Hyperliquid’s public [`/info` endpoint](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint) and never sign transactions, place orders or touch funds. Wallet lookups send only the public address and query type. `hyperliquid_top_wallets` and `hyperliquid_build_copy_plan` also download CopyHarbor's public wallet lists. They send no address to CopyHarbor.
+**HyperTape MCP v1.4.1** supports remote Streamable HTTP and local stdio. Both offer eight read-only tools without API keys or wallet connections. They query Hyperliquid’s public [`/info` endpoint](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint) and never sign transactions, place orders or touch funds. Wallet lookups send only the public address and query type. `hyperliquid_top_wallets` and `hyperliquid_build_copy_plan` also download CopyHarbor's public wallet lists. They send no address to CopyHarbor.
 
 The [Official MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.ivanEremeev00%2Fhypertape) ID is `io.github.ivanEremeev00/hypertape`. See [llms.txt](https://copy.tgharbor.fyi/llms.txt) for a concise guide to the tools, scoring rules and free Telegram alerts.
 
@@ -330,14 +330,14 @@ hypertape-mcp --http --host 127.0.0.1 --port 8788
 The Docker image runs as a non-root user and defaults to stdio. Choose one transport after building.
 
 ```bash
-docker build -t hypertape-mcp:1.4.0 .
-docker run --rm -i hypertape-mcp:1.4.0
-docker run --rm -p 127.0.0.1:8788:8788 hypertape-mcp:1.4.0 --http --host 0.0.0.0
+docker build -t hypertape-mcp:1.4.1 .
+docker run --rm -i hypertape-mcp:1.4.1
+docker run --rm -p 127.0.0.1:8788:8788 hypertape-mcp:1.4.1 --http --host 0.0.0.0
 ```
 
 Check `curl http://127.0.0.1:8788/healthz` and point your MCP client to `http://127.0.0.1:8788/mcp`. The [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports) returns JSON for POST requests, 202 for notifications and 405 for GET on `/mcp`. Sessions are optional. `GET /.well-known/mcp.json`, also at `/mcp/manifest.json`, describes the server and all its tools. Both paths and `/healthz` also answer HEAD.
 
-The HTTP server caps JSON bodies at 64 KiB, limits each IP to 60 calls in a rolling minute (a copy plan counts one per listed wallet in the feed and two per other wallet), and shares upstream results for 15 seconds. The upstream timeout is 12 seconds. All clients together may use 150 of the 1,200 request weight that Hyperliquid allows an IP address each minute. `HYPERTAPE_MCP_MAX_WEIGHT_PER_MIN` changes that. Checking one wallet outside the feed can weigh 144. The server reserves the most a request can weigh and frees the rest when the answer has fewer fills. Above the cap, a tool returns a busy error with the seconds to wait, and a copy plan excludes the wallet as `CHECK_FAILED`. Cached answers and local stdio do not count. Browser origins are restricted to `https://copy.tgharbor.fyi`, `https://hypertape.tgharbor.fyi` and loopback. Keep the listener private behind a trusted TLS proxy that strips or overwrites incoming `CF-Connecting-IP` and `X-Forwarded-For` headers before forwarding requests.
+The HTTP server caps JSON bodies at 64 KiB, limits each IP to 60 calls in a rolling minute (a copy plan counts one per listed wallet in the feed and two per other wallet), and shares upstream results for 15 seconds. The upstream timeout is 12 seconds. All clients together may use 80 of the 1,200 request weight that Hyperliquid allows an IP address each minute. `HYPERTAPE_MCP_MAX_WEIGHT_PER_MIN` changes that. The server reserves the most a request can weigh and frees the rest when the answer has fewer fills. A fill history can weigh 120, more than the default cap, so it is requested only when nothing else counted in the last minute. Checking one wallet outside the feed can weigh 144, so with the default cap a wallet with more than about 700 recent fills can come back as `CHECK_FAILED`. Set the cap to 144 or more to check every wallet. Above the cap, a tool returns a busy error with the seconds to wait, and a copy plan excludes the wallet as `CHECK_FAILED`. Cached answers and local stdio do not count. Browser origins are restricted to `https://copy.tgharbor.fyi`, `https://hypertape.tgharbor.fyi` and loopback. Keep the listener private behind a trusted TLS proxy that strips or overwrites incoming `CF-Connecting-IP` and `X-Forwarded-For` headers before forwarding requests.
 
 [MIT License](https://github.com/ivanEremeev00/hypertape/blob/main/LICENSE) · [Live web scanner](https://copy.tgharbor.fyi/scanner/) · [@HyperTapeHLBot](https://t.me/HyperTapeHLBot) · [@HyperTapeHL](https://t.me/HyperTapeHL)
 

@@ -74,7 +74,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(replies[0]["result"], {
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
-            "serverInfo": {"name": "hypertape-mcp", "version": "1.4.0"},
+            "serverInfo": {"name": "hypertape-mcp", "version": "1.4.1"},
             "instructions": mcp.INSTRUCTIONS,
         })
         tools = replies[1]["result"]["tools"]

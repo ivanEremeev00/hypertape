@@ -1,6 +1,6 @@
 # Instructions for AI agents
 
-This repository holds the read-only Hyperliquid MCP server and `hypertape-copy`, the open-source engine of [CopyHarbor](https://copy.tgharbor.fyi). Current version: 1.4.0.
+This repository holds the read-only Hyperliquid MCP server and `hypertape-copy`, the open-source engine of [CopyHarbor](https://copy.tgharbor.fyi). Current version: 1.4.1.
 
 ## Helping a user copy Hyperliquid wallets
 

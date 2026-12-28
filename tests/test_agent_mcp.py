@@ -559,7 +559,8 @@ def test_wallets_over_the_weight_cap_are_excluded(server, chain, feed):
 
 
 def test_a_plan_without_budget_sends_nothing(server, chain, feed):
-    server.cache.budget.limit = 100
+    with server.cache.budget.spend(2):  # a fill history weighs more than the cap, so it needs a quiet minute
+        pass
     data = http(server, "POST", "/mcp", plan_message([CUSTOM]))[1]["result"]["structuredContent"]
     assert chain.calls == [] and data["eligible_wallets"] == [] and data["hosted_launch_url"] is None
 

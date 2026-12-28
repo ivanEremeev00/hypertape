@@ -69,6 +69,7 @@ class Position:
     szi: Decimal
     entry_px: Decimal
     leverage: Decimal
+    mark_px: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -195,7 +196,32 @@ class InfoClient:
         return out
 
     def assets(self) -> dict[str, Asset]:
-        universe = self._expect("meta", dict).get("universe")
+        return self._assets(self._expect("meta", dict))
+
+    def markets(self) -> tuple[dict[str, Asset], dict[str, Decimal]]:
+        """The asset list and every usable mark price, in one request of weight 20.
+
+        A coin without a valid mark price, or that was delisted, is left out of the prices only.
+        """
+        data = self._expect("metaAndAssetCtxs", list)
+        if len(data) != 2 or not isinstance(data[0], dict) or not isinstance(data[1], list):
+            raise ApiError("Unexpected metaAndAssetCtxs response")
+        assets, rows = self._assets(data[0]), data[1]
+        if len(assets) != len(rows):  # they belong together by position alone
+            raise ApiError("Unexpected metaAndAssetCtxs response")
+        marks = {}
+        for asset, row in zip(assets.values(), rows, strict=True):
+            try:
+                value = to_decimal(row["markPx"], "markPx")
+            except (ApiError, KeyError, TypeError):
+                continue
+            if value > 0 and not asset.delisted:
+                marks[asset.name] = value
+        return assets, marks
+
+    @staticmethod
+    def _assets(meta: dict) -> dict[str, Asset]:
+        universe = meta.get("universe")
         if not isinstance(universe, list) or not universe:
             raise ApiError("Unexpected meta response")
         try:
@@ -238,12 +264,14 @@ class InfoClient:
                 item = row["position"]
                 size = to_decimal(item["szi"], "szi")
                 unrealized += to_decimal(item["unrealizedPnl"], "unrealizedPnl")
-                listed += abs(to_decimal(item["positionValue"], "positionValue"))
+                value = abs(to_decimal(item["positionValue"], "positionValue"))
+                listed += value
                 if size:
                     if item["coin"] in positions:
                         raise TypeError
                     positions[item["coin"]] = Position(
-                        size, to_decimal(item["entryPx"], "entryPx"), to_decimal(item["leverage"]["value"], "leverage")
+                        size, to_decimal(item["entryPx"], "entryPx"), to_decimal(item["leverage"]["value"], "leverage"),
+                        value / abs(size) if value else None,  # Hyperliquid values positions at the mark price
                     )
             notional = to_decimal(summary["totalNtlPos"], "totalNtlPos")
             low = high = to_decimal(summary["accountValue"], "accountValue")

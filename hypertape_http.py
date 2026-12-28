@@ -27,9 +27,9 @@ ORIGIN = re.compile(
 )
 
 # Hyperliquid allows 1,200 weight a minute per IP address. Our services on that address share it: up to 950 for
-# the hosted bot (900 and 50 more for exits), 100 for the wallet cards, and 150 here unless the environment says
-# otherwise.
-MAX_WEIGHT = 150
+# the hosted bot (900 and 50 more for exits), 100 for the wallet cards, and 80 here unless the environment says
+# otherwise. Other programs on that address need a part too.
+MAX_WEIGHT = 80
 MAX_WEIGHT_ENV = "HYPERTAPE_MCP_MAX_WEIGHT_PER_MIN"
 # https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits
 LIGHT = {"l2Book", "allMids", "clearinghouseState", "orderStatus", "spotClearinghouseState", "exchangeStatus"}
@@ -64,6 +64,9 @@ class WeightBudget:
     The most a request can weigh is reserved before it is sent. What it really weighed stays reserved until a
     minute after it ended, because it is unknown when in between Hyperliquid counted it. A failed request keeps
     its full weight.
+
+    A request that can weigh more than the whole limit runs only while nothing else counts, and nothing else
+    starts until its real weight is known. So a minute can reach that one request's weight, but never more.
     """
 
     def __init__(self, limit=None, window=60):
@@ -79,7 +82,8 @@ class WeightBudget:
             now = monotonic()
             while self.ended and self.ended[0][0] <= now - self.window:
                 self.ended.popleft()
-            excess = self.running + sum(w for _, w in self.ended) + weight - self.limit
+            counted = self.running + sum(w for _, w in self.ended)
+            excess = counted + weight - self.limit if weight <= self.limit else counted
             if excess > 0:
                 raise BusyError(
                     f"The server is busy and has reached its Hyperliquid rate limit. "
