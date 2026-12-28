@@ -181,6 +181,20 @@ Exits may be larger than `max_order_usd`, because they only reduce a bot-owned p
 
 Not covered: spot, HIP-3 markets, sub-accounts, vaults and portfolio margin. Paper trading estimates funding from public rates.
 
+### JSON output for scripts and AI agents
+
+Add `--json` to any command. It then prints one JSON object to stdout and keeps logs on stderr. It changes no check, limit or confirmation, and no command ever prompts.
+
+```bash
+hypertape-copy schema                    # every command, flag, setting and safety rule
+hypertape-copy status --json             # {"ok": true, "command": "status", "data": {...}}
+hypertape-copy run --once --json         # one dry-run pass
+```
+
+An error looks like `{"ok": false, "command": "...", "error_code": "...", "message": "...", "next_step": "..."}`. Exit codes are 0 for success, 1 for an error, and 2 for bad usage or `flatten` without `--confirm`. `run` without `--once` prints its object when it stops.
+
+Agents can start with [AGENTS.md](https://github.com/ivanEremeev00/hypertape/blob/main/AGENTS.md) or install the skill in [skills/copyharbor/SKILL.md](https://github.com/ivanEremeev00/hypertape/blob/main/skills/copyharbor/SKILL.md).
+
 There is no telemetry. The bot contacts Hyperliquid and, with `feed_leaders` or `hypertape-copy feed`, the wallet feed.
 
 ---
@@ -189,7 +203,7 @@ There is no telemetry. The bot contacts Hyperliquid and, with `feed_leaders` or 
 
 Ask your agent *“How long does this wallet hold positions, and how quickly would I have to react to its trades?”* Include a public wallet address.
 
-**HyperTape MCP v1.3.1** supports remote Streamable HTTP and local stdio. Both offer six read-only tools without API keys or wallet connections. They query Hyperliquid’s public [`/info` endpoint](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint) and never sign transactions, place orders or touch funds. Wallet lookups send only the public address and query type.
+**HyperTape MCP v1.3.1** supports remote Streamable HTTP and local stdio. Both offer eight read-only tools without API keys or wallet connections. They query Hyperliquid’s public [`/info` endpoint](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint) and never sign transactions, place orders or touch funds. Wallet lookups send only the public address and query type. `hyperliquid_top_wallets` and `hyperliquid_build_copy_plan` also download CopyHarbor's public wallet lists. They send no address to CopyHarbor.
 
 The [Official MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.ivanEremeev00%2Fhypertape) ID is `io.github.ivanEremeev00/hypertape`. See [llms.txt](https://copy.tgharbor.fyi/llms.txt) for a concise guide to the tools, scoring rules and free Telegram alerts.
 
@@ -219,12 +233,18 @@ For [Cursor](https://cursor.com/docs/context/mcp), merge this into `.cursor/mcp.
 | --- | --- | --- |
 | `hyperliquid_wallet_copyability` | `address`, `max_fills=200` (clamped to 20–500) | Score from 0 to 100, tier, verdict, fills/day, median hold, win rate, closed PnL, volume, coin count and open position count |
 | `hyperliquid_wallet_positions` | `address` | Account value, margin used, margin as a percentage of equity and open perps sorted by notional |
+| `hyperliquid_top_wallets` | `limit=10` (1–50), `style="any"` (`swing`, `intraday`) | Ranked copyable wallets with PnL, drawdown, pace and eligibility, and one link that opens the top three eligible wallets in CopyHarbor |
+| `hyperliquid_build_copy_plan` | `wallets` (up to 10, or none to pick three), `budget_usd=200` (20–100,000), `max_leverage=3` (1–5), `mode="paper"` (`live`) | Eligible and excluded wallets with reasons, recommended limits, a launch link, `hypertape-copy` commands and the fee. It places no order |
 | `hyperliquid_top_markets` | `limit=15` (1–50), `sort_by="open_interest"` | Perps ranked by `open_interest`, `volume` (24h) or `funding_abs` |
 | `hyperliquid_funding_extremes` | `limit=10` (1–25 per side) | Highest positive and most negative hourly funding among markets with at least $100,000 in open interest |
 | `hyperliquid_wallet_fills` | `address`, `limit=20` (1–50) | Latest trades first, with side, direction, price, size, notional, closed PnL and fees |
 | `hyperliquid_mid_prices` | Optional `coins` such as `["btc", "ETH"]` | Requested mids and missing symbols, or all mids and a count when omitted |
 
-Every successful MCP result includes `realtime_alerts` with links to [@HyperTapeHLBot](https://t.me/HyperTapeHLBot?start=mcp) and [@HyperTapeHL](https://t.me/HyperTapeHL). Wallet results also link to the web scanner and include `wallet_report_url` (a live scanner report for that wallet) and `copy_app_url` (the CopyHarbor app with that wallet selected in paper mode).
+Every successful MCP result includes `realtime_alerts` with links to [@HyperTapeHLBot](https://t.me/HyperTapeHLBot?start=mcp) and [@HyperTapeHL](https://t.me/HyperTapeHL). Wallet results also link to the web scanner and include `wallet_report_url` (a live scanner report for that wallet) and `copy_app_url` (the CopyHarbor app with that wallet selected in paper mode). `copyharbor_actions` holds `copy_launch_url`, `paper_launch_url` and `wallet_markdown_url`, plus a `warning` when the wallet is not recommended to copy.
+
+The server also has three resources (`copyharbor://overview`, `copyharbor://top-wallets`, `copyharbor://agent-workflow`) and two prompts (`pick-hyperliquid-wallets`, `check-wallet-before-copying`).
+
+A copy plan excludes wallets that trade too fast, use portfolio margin, or hold under $1,000 of USDC equity. A wallet that cannot be read is excluded as `CHECK_FAILED`. Wallets in the feed use its filter, and all others are scored from their latest 200 fills.
 
 Use a public `0x` address with 40 hex digits. Funding APR is the current hourly rate multiplied by 8,760, without compounding.
 
@@ -246,7 +266,7 @@ Higher scores mean more time to react. The score uses cadence and estimated hold
 
 ### Local stdio for Claude Desktop, Cursor and Windsurf
 
-Merge **one** of these entries into your client's MCP configuration (`claude_desktop_config.json` for Claude Desktop or `.cursor/mcp.json` for Cursor). Restart the client and check that it lists six HyperTape tools.
+Merge **one** of these entries into your client's MCP configuration (`claude_desktop_config.json` for Claude Desktop or `.cursor/mcp.json` for Cursor). Restart the client and check that it lists eight HyperTape tools.
 
 **From GitHub with [uv](https://docs.astral.sh/uv/)** — runs `uvx --from git+https://github.com/ivanEremeev00/hypertape hypertape-mcp`.
 
@@ -299,9 +319,9 @@ docker run --rm -i hypertape-mcp:1.3.1
 docker run --rm -p 127.0.0.1:8788:8788 hypertape-mcp:1.3.1 --http --host 0.0.0.0
 ```
 
-Check `curl http://127.0.0.1:8788/healthz` and point your MCP client to `http://127.0.0.1:8788/mcp`. The [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports) returns JSON for POST requests, 202 for notifications and 405 for GET on `/mcp`. Sessions are optional.
+Check `curl http://127.0.0.1:8788/healthz` and point your MCP client to `http://127.0.0.1:8788/mcp`. The [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports) returns JSON for POST requests, 202 for notifications and 405 for GET on `/mcp`. Sessions are optional. `GET /.well-known/mcp.json`, also at `/mcp/manifest.json`, describes the server and all its tools.
 
-The HTTP server caps JSON bodies at 64 KiB, limits each IP to 60 calls in a rolling minute, and shares upstream results for 15 seconds. The upstream timeout is 12 seconds. Browser origins are restricted to `https://copy.tgharbor.fyi`, `https://hypertape.tgharbor.fyi` and loopback. Keep the listener private behind a trusted TLS proxy that strips or overwrites incoming `CF-Connecting-IP` and `X-Forwarded-For` headers before forwarding requests.
+The HTTP server caps JSON bodies at 64 KiB, limits each IP to 60 calls in a rolling minute (a copy plan counts one per listed wallet in the feed and two per other wallet), and shares upstream results for 15 seconds. The upstream timeout is 12 seconds. Browser origins are restricted to `https://copy.tgharbor.fyi`, `https://hypertape.tgharbor.fyi` and loopback. Keep the listener private behind a trusted TLS proxy that strips or overwrites incoming `CF-Connecting-IP` and `X-Forwarded-For` headers before forwarding requests.
 
 [MIT License](https://github.com/ivanEremeev00/hypertape/blob/main/LICENSE) · [Live web scanner](https://copy.tgharbor.fyi/scanner/) · [@HyperTapeHLBot](https://t.me/HyperTapeHLBot) · [@HyperTapeHL](https://t.me/HyperTapeHL)
 

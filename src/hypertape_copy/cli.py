@@ -7,6 +7,8 @@ import signal
 import sys
 import threading
 import time
+from contextlib import redirect_stdout
+from dataclasses import fields
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -31,7 +33,8 @@ from .engine import Engine, Halted, flatten
 from .execution import DryRunExecutor, LiveExecutor
 from .feed import Feed, parse_feed
 from .journal import Journal, PaperJournal
-from .keys import SignerHistory, load_agent_key, read_private
+from .keys import KeyRefused, SignerHistory, load_agent_key, read_private
+from .output import REPORT, Text, failure, success
 from .preflight import (
     FEE,
     LiveRefused,
@@ -47,6 +50,7 @@ from .state import AlreadyRunning, State, StateError, file_lock, kill_file
 log = logging.getLogger("hypertape_copy")
 RISK_NOTE = "You can lose money. Past performance proves nothing. This is not financial advice."
 MAX_FAILURES = 10
+COMMANDS = ("init", "run", "status", "kill", "resume", "flatten", "feed", "claim-fees", "schema")
 ISOLATION = (
     "Use an account that only this bot trades. Hyperliquid merges all trades of an account into one position per coin, "
     "so the bot cannot always tell a trade made by hand from its own, above all at the same or nearly the same price. "
@@ -59,6 +63,10 @@ def now_ms() -> int:
 
 
 def say(text: object = "") -> None:
+    if REPORT.active:
+        if text:
+            REPORT.messages.append(redact(text))
+        return
     print(redact(text), flush=True)
 
 
@@ -182,6 +190,11 @@ def cmd_init(args) -> int:
         write_private(args.config, text)
         config = load_config(args.config)
         say(f"Created {args.config} in dry-run mode, and a new agent key in {key_file} (both mode 600).")
+    REPORT.add(
+        config=str(args.config), mode=config.mode, network=config.network, account_address=config.account_address,
+        agent_address=agent, agent_key_file=str(config.agent_key_file), connect_url=config.connect_url(agent),
+        wallets=config.all_leaders,
+    )  # fmt: skip
     say(f"Agent address: {agent}")
     say("The agent can trade for your account. It cannot withdraw. Your main wallet key is never needed.")
     say(ISOLATION)
@@ -202,6 +215,7 @@ def cmd_run(args) -> int:
     if args.live and config.mode != "live":
         raise LiveRefused('Live trading needs both --live and mode = "live" in the config. The config says dry-run')
     live = args.live and config.mode == "live"
+    REPORT.add(mode="live" if live else "dry-run", network=config.network, wallets=config.all_leaders)
     banner(config, live)
     if config.mode == "live" and not live:
         say('The config says mode = "live", but --live is missing. Running in dry-run.')
@@ -222,7 +236,10 @@ def cmd_run(args) -> int:
                     db.halt_reason(), db.get("halt_detail"),
                 )  # fmt: skip
             log.info("Following %d wallets. PnL today: %s", len(config.all_leaders), _pnl(db))
-            return run_loop(config, engine, once=args.once)
+            code = run_loop(config, engine, once=args.once)
+            if REPORT.active:
+                REPORT.add(**trading_state(db))
+            return code
         finally:
             db.close()
 
@@ -274,6 +291,24 @@ def run_loop(config: Config, engine: Engine, once: bool = False) -> int:
             stream.stop()
 
 
+def trading_state(db: State) -> dict:
+    """The numbers behind the status text, for --json."""
+    realized, fees, funding = db.totals()
+    marked = int(db.get("last_mark_ms", "0"))
+    return {
+        "halt": db.halt_reason() or None,
+        "halt_detail": db.get("halt_detail") if db.halt_reason() else None,
+        "pnl_today_usd": db.daily_pnl(),
+        "pnl_read_at": _time(marked) if marked else None,
+        "all_time": {"realized_usd": realized, "fees_usd": fees, "funding_usd": funding},
+        "positions": [
+            {"coin": coin, "size": item.szi, "entry_px": item.entry_px} for coin, item in db.owned().items()
+        ],
+        "unresolved_orders": list(db.pending()),
+        "kill_switch": kill_file().exists(),
+    }
+
+
 def _pnl(db: State) -> str:
     value = db.daily_pnl()
     return "not known yet" if value is None else f"{value:.2f} USD"
@@ -287,6 +322,11 @@ def cmd_status(args) -> int:
     config = load(args)
     live = config.mode == "live"
     limits = config.limits
+    REPORT.add(
+        mode=config.mode, network=config.network, account_address=config.account_address, wallets=config.all_leaders,
+        builder_fee_per_fill=FEE, builder_address=BUILDER_ADDRESS, kill_switch=kill_file().exists(),
+        limits={item.name: getattr(limits, item.name) for item in fields(limits)}, has_trading_state=False,
+    )  # fmt: skip
     say(f"Mode: {config.mode} on {config.network}")
     say(f"Account: {config.account_address or 'not set'}")
     say(f"Builder fee: {FEE} per fill, on top of Hyperliquid's fee, to {BUILDER_ADDRESS}")
@@ -298,6 +338,8 @@ def cmd_status(args) -> int:
     say(f"Kill switch: {'ON' if kill_file().exists() else 'off'}")
     if state_path(config, live).exists():
         db = open_state(config, live)
+        if REPORT.active:
+            REPORT.add(**trading_state(db), has_trading_state=True)
         halt = db.halt_reason()
         say(f"Halt: {halt} ({db.get('halt_detail')})" if halt else "Halt: none")
         marked = int(db.get("last_mark_ms", "0"))
@@ -339,12 +381,18 @@ def _agent_status(config: Config) -> None:
     try:
         approval = check_approvals(config, InfoClient(config.network), now_ms())
     except LiveRefused as error:
+        REPORT.add(agent={"address": config.agent_address, "approved": False})
         say(f"Agent: {error}")
         return
     except ApiError as error:
+        REPORT.add(agent={"address": config.agent_address, "approved": None})
         say(f"Agent: {config.agent_address}, approval unknown ({error})")
         return
     left = (approval.valid_until_ms - now_ms()) / 86_400_000
+    REPORT.add(agent={
+        "address": approval.agent, "approved": True, "valid_until": _time(approval.valid_until_ms),
+        "days_left": round(left, 1), "builder_fee_approved": approval.builder_ok,
+    })  # fmt: skip
     say(f"Agent: {approval.agent}, valid until {_time(approval.valid_until_ms)} ({left:.1f} days)")
     warning = expiry_warning(approval.valid_until_ms, now_ms())
     if warning:
@@ -358,10 +406,12 @@ def cmd_kill(args) -> int:
     path = kill_file()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     path.write_text(f"{_time(now_ms())}\n", encoding="utf-8")
+    REPORT.add(kill_switch=True, kill_file=str(path), no_open_orders_confirmed=False)
     say(f"Kill switch is ON ({path}). Every running bot of this user stops before its next order.")
     config = load(args)
     if config.mode != "live":
         _warn_live_leftovers(config)
+        REPORT.add(mode=config.mode)
         say("Dry-run mode: there are no exchange orders to cancel.")
         return 0
     require_live_account(config)
@@ -383,6 +433,7 @@ def cmd_kill(args) -> int:
             f"The kill switch is on, but the running bot did not stop within {args.wait} seconds. "
             "It cannot send new orders. End its process, then run kill again to check for open orders"
         ) from None
+    REPORT.add(mode=config.mode, no_open_orders_confirmed=True)
     say("Confirmed: no bot orders are open. Positions stay open. Close them with: hypertape-copy flatten --confirm")
     return 0
 
@@ -417,11 +468,13 @@ def cmd_resume(args) -> int:
                     "Resume after 00:00 UTC, or raise max_daily_loss_usd in the config first"
                 )
             if db.halt_reason():
+                REPORT.add(cleared_halt=db.halt_reason())
                 say(f"Cleared halt: {db.halt_reason()} ({db.get('halt_detail')})")
             db.clear_halt()
         finally:
             db.close()
     kill_file().unlink(missing_ok=True)
+    REPORT.add(mode=config.mode, kill_switch=False)
     say("Resumed. A stopped bot must be started again. Leader trades made while halted are not copied.")
     return 0
 
@@ -442,6 +495,7 @@ def cmd_flatten(args) -> int:
     if live:
         require_live(config)
         require_history(config)
+    REPORT.add(mode=config.mode, network=config.network, confirmed=args.confirm, positions=[])
     say(f"Flatten on {config.network}, {'LIVE account ' + str(config.account_address) if live else 'dry-run'}")
     if not state_path(config, live).exists():
         say("No bot-owned positions.")
@@ -450,6 +504,7 @@ def cmd_flatten(args) -> int:
         with file_lock(account_name(config, live)):
             db = open_state(config, live)
             try:
+                REPORT.add(positions=[{"coin": coin, "size": item.szi} for coin, item in db.owned().items()])
                 for coin, item in db.owned().items():
                     say(f"  close {abs(item.szi)} {coin} {'long' if item.szi > 0 else 'short'}, reduce-only at market")
                 say(f"Fee: {FEE} builder fee per fill if you approved it, on top of Hyperliquid's fee.")
@@ -466,6 +521,7 @@ def cmd_flatten(args) -> int:
                 db.close()
     except AlreadyRunning:
         raise StateError("The bot is running. Stop it first with: hypertape-copy kill") from None
+    REPORT.add(all_closed=True)
     say("All bot-owned positions are closed. That rests on the account's fill history. Check your account.")
     return 0
 
@@ -473,6 +529,10 @@ def cmd_flatten(args) -> int:
 def cmd_feed(args) -> int:
     url = load(args).feed_url if args.config.exists() else FEED_URL
     data_ts, wallets = parse_feed(http_json(url))
+    REPORT.add(url=url, data_time=_time(data_ts * 1000), wallets=[
+        {"address": r["addr"], "style": r["style"], "pnl_90d_usd": r.get("pnl_90d"), "max_drawdown": r.get("max_dd")}
+        for r in wallets if r.get("style") in COPYABLE_STYLES
+    ])  # fmt: skip
     say(f"Copyable wallets from {url}, data from {_time(data_ts * 1000)}")
     for row in wallets:
         if row.get("style") in COPYABLE_STYLES:
@@ -501,6 +561,7 @@ def cmd_claim_fees(args, post=http_json, info: InfoClient | None = None) -> int:
         raise LiveRefused(f"The key belongs to {signer.address}, not to the builder {expected}")
     info = info or InfoClient(network)
     unclaimed = to_decimal(info.referral(expected).get("unclaimedRewards"), "unclaimedRewards")
+    REPORT.add(builder=expected, network=network, unclaimed_usdc=unclaimed, claimed=False)
     say(f"Builder {expected} on {network}: {unclaimed} USDC unclaimed")
     if unclaimed <= Decimal(1):
         say("Hyperliquid pays out only above 1 USDC. Nothing was sent.")
@@ -510,7 +571,15 @@ def cmd_claim_fees(args, post=http_json, info: InfoClient | None = None) -> int:
         raise ApiError(
             f"Claim refused: {answer.get('response') if isinstance(answer, dict) else 'unexpected response'}"
         )
+    REPORT.add(claimed=True)
     say("Claimed. The USDC is in the builder's spot balance.")
+    return 0
+
+
+def cmd_schema(args) -> int:
+    from .schema import describe
+
+    REPORT.add(**describe(parser()))
     return 0
 
 
@@ -523,7 +592,11 @@ class Parser(argparse.ArgumentParser):
     def error(self, message: str):
         self.print_usage(sys.stderr)
         what = message.partition(":")[0]
-        self.exit(2, f"Error: {what}. The value is not shown, in case it is a key. See: hypertape-copy --help\n")
+        text = f"{what}. The value is not shown, in case it is a key"
+        self._print_message(f"Error: {text}. See: hypertape-copy --help\n", sys.stderr)
+        stop = SystemExit(2)
+        stop.text = text
+        raise stop
 
 
 def parser() -> argparse.ArgumentParser:
@@ -533,12 +606,16 @@ def parser() -> argparse.ArgumentParser:
         epilog=f"Fee: 0.03% builder fee per fill, on top of Hyperliquid's fee, to {BUILDER_ADDRESS}. {RISK_NOTE}",
     )
     root.add_argument("--version", action="version", version=__version__)
+    json_help = "print one JSON object to stdout, for programs and AI agents"
+    root.add_argument("--json", action="store_true", help=json_help)
     commands = root.add_subparsers(dest="command", required=True)
 
     def command(name: str, run, text: str) -> argparse.ArgumentParser:
         sub = commands.add_parser(name, help=text, description=text)
         sub.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help=f"default: {DEFAULT_CONFIG}")
         sub.add_argument("--verbose", action="store_true", help="more logging")
+        # Without a default of its own, it cannot undo a --json given before the command.
+        sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
         sub.set_defaults(run=run)
         return sub
 
@@ -569,10 +646,77 @@ def parser() -> argparse.ArgumentParser:
     )
     claim.add_argument("--builder", default=BUILDER_ADDRESS)
     claim.add_argument("--testnet", action="store_true")
+    command("schema", cmd_schema, "Print every command, flag, setting and safety rule as JSON")
     return root
 
 
+def error_code(error: BaseException) -> str:
+    text = str(error)
+    if isinstance(error, KeyRefused):
+        return "KEY_REFUSED"
+    if isinstance(error, ConfigError):
+        return "CONFIG_NOT_FOUND" if text.startswith("No config at") else "CONFIG_ERROR"
+    if isinstance(error, LiveRefused):
+        return "LIVE_REFUSED"
+    if isinstance(error, AlreadyRunning):
+        return "ALREADY_RUNNING"
+    if isinstance(error, StateError):
+        return "KILL_SWITCH_ON" if text.startswith("The kill switch is on (") else "STATE_ERROR"
+    return "API_ERROR"
+
+
+def main_json(words: list[str]) -> int:
+    """Run one command with the same checks and exit codes as in text mode, and print one JSON object."""
+    out = sys.stdout
+
+    def fail(code: str, message: object, status: int) -> int:
+        print(failure(command, code, message, status, REPORT.result()), file=out, flush=True)
+        return status
+
+    # Only a known name is ever repeated. Anything else on the command line could be a key.
+    command = next((word for word in words if word in COMMANDS), None)
+    REPORT.start()
+    try:
+        shown = Text()
+        try:
+            with redirect_stdout(shown):
+                args = parser().parse_args(words)
+        except SystemExit as stop:
+            if stop.code:
+                return fail("USAGE_ERROR", getattr(stop, "text", "Invalid command line"), 2)
+            print(success(command, {"text": shown.text.strip()}), file=out, flush=True)
+            return 0
+        command = args.command
+        setup_logging(args.verbose)
+        try:
+            # Nothing but the result may reach stdout, whatever a dependency prints.
+            with redirect_stdout(sys.stderr):
+                status = args.run(args)
+            result = success(command, REPORT.result()) if status == 0 else ""
+        except (ConfigError, LiveRefused, StateError, ApiError) as error:
+            return fail(error_code(error), error, 1)
+        except ModuleNotFoundError as error:
+            return fail("MISSING_DEPENDENCY", f"{error.name} is not installed", 1)
+        except KeyboardInterrupt:
+            return fail("INTERRUPTED", "The command was interrupted", 130)
+        except Exception as error:
+            log.exception("Unexpected error")
+            return fail("INTERNAL_ERROR", f"Unexpected {type(error).__name__}", 1)
+        if status == 0:
+            print(result, file=out, flush=True)
+            return 0
+        if command == "flatten":
+            return fail("CONFIRMATION_REQUIRED", "Nothing was sent. Closing positions needs --confirm", status)
+        stopped = [text for text in REPORT.messages if text.startswith("Stopped: ")]
+        return fail("RUN_FAILED", stopped[-1] if stopped else "The bot stopped after an unexpected error", status)
+    finally:
+        REPORT.stop()
+
+
 def main(argv: list[str] | None = None) -> int:
+    words = sys.argv[1:] if argv is None else list(argv)
+    if "--json" in words or words[:1] == ["schema"]:
+        return main_json(words)
     args = parser().parse_args(argv)
     setup_logging(args.verbose)
     try:

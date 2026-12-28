@@ -13,6 +13,7 @@ The first matching rule applies. Fewer than three fills give insufficient data. 
 - [hypertape-copy](https://github.com/ivanEremeev00/hypertape#self-hosted-copy-trading-bot-hypertape-copy) mirrors chosen wallets. MIT license, dry-run by default, hard limits on order size, exposure, leverage and daily loss.
 - It signs with a Hyperliquid agent key, which cannot withdraw. It refuses a main wallet key.
 - Fee: 0.03% per fill to `0xA166AB3eA874981B6758D110F7640aDa73974824`, on top of Hyperliquid's fee. The user's wallet approves it on the [connect page](https://hypertape.tgharbor.fyi/connect.html) and can revoke it there.
+- Every command accepts `--json`, and `hypertape-copy schema` describes them all. [The agent skill](https://github.com/ivanEremeev00/hypertape/blob/main/skills/copyharbor/SKILL.md) has the steps and safety rules.
 - [Security policy](https://github.com/ivanEremeev00/hypertape/blob/main/SECURITY.md) lists its hosts, limits and commands to verify the code.
 - Copy trading can lose money. Past results do not predict returns.
 
@@ -36,6 +37,8 @@ The first matching rule applies. Fewer than three fills give insufficient data. 
 - [hyperliquid_wallet_copyability](https://github.com/ivanEremeev00/hypertape#reading-a-copyability-score) scores recent trading pace and reports holding time, win rate and closed PnL.
 - [hyperliquid_wallet_positions](https://github.com/ivanEremeev00/hypertape#available-tools) lists open perpetual positions, margin usage and liquidation distances.
 - [hyperliquid_wallet_fills](https://github.com/ivanEremeev00/hypertape#available-tools) returns recent trades, fees and realized PnL.
+- [hyperliquid_top_wallets](https://github.com/ivanEremeev00/hypertape#available-tools) ranks wallets that are slow enough to copy and links the top three eligible ones to CopyHarbor.
+- [hyperliquid_build_copy_plan](https://github.com/ivanEremeev00/hypertape#available-tools) checks up to 10 wallets and returns limits, a CopyHarbor launch link and hypertape-copy commands. It places no order.
 - [hyperliquid_top_markets](https://github.com/ivanEremeev00/hypertape#available-tools) ranks markets by open interest, volume or absolute funding.
 - [hyperliquid_funding_extremes](https://github.com/ivanEremeev00/hypertape#available-tools) finds the highest positive and most negative hourly funding rates.
 - [hyperliquid_mid_prices](https://github.com/ivanEremeev00/hypertape#available-tools) returns midpoints for selected symbols or all markets.

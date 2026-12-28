@@ -23,6 +23,7 @@ TOOLS = {
     "hyperliquid_wallet_fills",
     "hyperliquid_mid_prices",
 }
+NEW_TOOLS = {"hyperliquid_top_wallets", "hyperliquid_build_copy_plan"}
 
 
 def request(method, params=None, request_id=1):
@@ -72,12 +73,13 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(all(r["jsonrpc"] == "2.0" for r in replies))
         self.assertEqual(replies[0]["result"], {
             "protocolVersion": "2024-11-05",
-            "capabilities": {"tools": {}},
+            "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
             "serverInfo": {"name": "hypertape-mcp", "version": "1.3.1"},
+            "instructions": mcp.INSTRUCTIONS,
         })
         tools = replies[1]["result"]["tools"]
-        self.assertEqual(len(tools), 6)
-        self.assertEqual({t["name"] for t in tools}, TOOLS)
+        self.assertEqual(len(tools), 8)
+        self.assertEqual({t["name"] for t in tools}, TOOLS | NEW_TOOLS)
         for t in tools:
             self.assertTrue(t["description"])
             self.assertEqual(t["annotations"], {
@@ -86,7 +88,7 @@ class ProtocolTests(unittest.TestCase):
             schema = t["inputSchema"]
             self.assertEqual(schema["type"], "object")
             self.assertFalse(schema["additionalProperties"])
-            self.assertEqual(schema["required"], ["address"] if "wallet" in t["name"] else [])
+            self.assertEqual(schema["required"], ["address"] if "_wallet_" in t["name"] else [])
         self.assertEqual(replies[2]["result"], {})
 
     def test_protocol_negotiation(self):

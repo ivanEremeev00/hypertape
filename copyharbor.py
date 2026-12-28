@@ -1,0 +1,463 @@
+"""CopyHarbor data for the MCP server: launch links, the wallet feed and read-only copy plans.
+
+Standard library only. Nothing here signs, sends an order or reads a key.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import TimeoutError as FutureTimeout
+from contextvars import copy_context
+from datetime import datetime, timezone
+from http.client import HTTPException
+from math import isfinite
+from threading import Lock
+from time import monotonic, time
+
+from copyability import analyze_fills
+
+SITE = "https://copy.tgharbor.fyi"
+FEED_URL = f"{SITE}/feed/wallets.json"
+LEADERS_URL = f"{SITE}/api/leaders"
+REPO = "https://github.com/ivanEremeev00/hypertape"
+# The copy bot refuses any other builder or fee. A test keeps these equal to hypertape_copy.constants.
+BUILDER_ADDRESS = "0xA166AB3eA874981B6758D110F7640aDa73974824"
+FEE_PCT = 0.03
+
+MAX_WALLETS = 10  # the copy bot follows at most ten
+MAX_AGE_S = 3600  # the copy bot calls an older feed stale too
+MIN_EQUITY_USD = 1000  # MIN_LEADER_EQUITY in the copy bot
+MAX_BODY = 5 * 1024 * 1024
+PICK = 3
+CONFIG = "~/.config/hypertape-copy/config.toml"
+STYLES = ("any", "swing", "intraday")
+RISK_NOTE = "Copy trading can lose money, and a price gap can exceed the daily loss limit. Past results prove nothing. Not financial advice."
+UPSTREAM_ERRORS = (
+    OSError, HTTPException, ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError,
+    FutureTimeout,  # not an OSError before Python 3.11
+)  # fmt: skip
+
+
+class FeedError(Exception):
+    """The public wallet feed is missing, malformed or too old to rely on."""
+
+
+# Links
+
+
+def app_url(addresses: list[str], paper: bool) -> str:
+    return f"{SITE}/app/?wallets={','.join(a.lower() for a in addresses)}{'&mode=paper' if paper else ''}"
+
+
+def wallet_actions(address: str, problem: str | None = None) -> dict:
+    """Ready links for one wallet. /w/ reads any address live, a tracked one also has a Markdown report."""
+    address = address.lower()
+    page = f"wallets/{address}.md" if address in FEED.known() else f"w/{address}"
+    return {
+        "copy_launch_url": app_url([address], paper=False),
+        "paper_launch_url": app_url([address], paper=True),
+        "wallet_markdown_url": f"{SITE}/{page}",
+        **({"warning": f"Not recommended to copy: {problem}"} if problem else {}),
+    }
+
+
+# Public data
+
+
+def get_json(url: str, timeout: float = 5):
+    request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "hypertape-mcp"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        raw = response.read(MAX_BODY + 1)
+    if len(raw) > MAX_BODY:
+        raise ValueError("Response is too large")
+    return json.loads(raw)
+
+
+def number(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
+        return None
+    return value
+
+
+def text_or_none(value) -> str | None:
+    return value[:300] if isinstance(value, str) and value else None
+
+
+def is_address(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"0x[0-9a-fA-F]{40}", value) is not None
+
+
+def parse_feed(raw) -> dict:
+    """Keep the documented fields of well-formed rows, in rank order."""
+    if not isinstance(raw, dict) or raw.get("schema_version") != 1 or not isinstance(raw.get("wallets"), list):
+        raise ValueError("Unexpected feed format")
+    if type(raw.get("data_ts")) is not int:
+        raise ValueError("The feed has no data timestamp")
+    rows = {}
+    for key in ("wallets", "filtered_wallets"):
+        for row in raw.get(key) or []:
+            if isinstance(row, dict) and is_address(row.get("addr")):
+                # A wallet counts as copyable only when the list, the flag and the badge agree.
+                copyable = key == "wallets" and row.get("copyable") is not False and row.get("style") in STYLES[1:]
+                rows[row["addr"].lower()] = {**row, "copyable": copyable}
+    return {"time": raw["data_ts"], "rows": rows}
+
+
+def parse_leaders(raw) -> dict:
+    """The hosted bot's own answer to whether it can size trades from a wallet."""
+    checked = datetime.fromisoformat(raw["updated_at"].replace("Z", "+00:00")).timestamp()
+    return {
+        "time": checked,
+        "rows": {
+            row["address"].lower(): {
+                "eligible": row["eligible"], "reason": text_or_none(row.get("reason")),
+                "equity": number(row.get("equity_usd")),
+            }
+            for row in raw["leaders"]
+            if is_address(row.get("address")) and isinstance(row.get("eligible"), bool)
+        },
+    }  # fmt: skip
+
+
+class Source:
+    """One public JSON file, kept for two minutes. A failed read is not repeated for 20 seconds."""
+
+    def __init__(self, url: str, parse):
+        self.url, self.parse = url, parse
+        self.lock = Lock()
+        self.data = None
+        self.next = 0.0
+
+    def get(self) -> dict | None:
+        """The rows, or None when nothing recent enough is available."""
+        with self.lock:
+            if monotonic() >= self.next:
+                try:
+                    self.data = self.parse(get_json(self.url))
+                    self.next = monotonic() + 120
+                except UPSTREAM_ERRORS:
+                    self.next = monotonic() + 20  # keep the last good copy until it is too old
+            data = self.data
+        return data if data and abs(time() - data["time"]) <= MAX_AGE_S else None
+
+    def known(self) -> dict:
+        """Rows already in memory. Never waits for the network."""
+        data = self.data
+        return data["rows"] if data else {}
+
+
+FEED = Source(FEED_URL, parse_feed)
+LEADERS = Source(LEADERS_URL, parse_leaders)
+
+
+def feed_or_error() -> dict:
+    feed = FEED.get()
+    if feed is None:
+        raise FeedError("The CopyHarbor wallet feed is unavailable or more than an hour old. Try again in a minute.")
+    return feed
+
+
+# Checks
+
+
+def exclusion(code: str, reason: str) -> dict:
+    return {"reason_code": code, "reason": reason}
+
+
+def collateral_problem(address: str, verdict: dict | None, fetch) -> dict | None:
+    """Why the bot could not size trades from this wallet, or None. Reads equity the way the bot does."""
+    if verdict:
+        if verdict["eligible"]:
+            return None
+        reason = verdict["reason"] or "The bot cannot copy it right now."
+        if "portfolio" in reason or verdict["equity"] == 0:
+            return exclusion("NON_USDC_COLLATERAL", f"No USDC equity that the bot can scale from: {reason}")
+        return exclusion("LOW_EQUITY" if "equity" in reason else "NOT_COPYABLE_NOW", reason)
+
+    mode = fetch({"type": "userAbstraction", "user": address})
+    if mode == "portfolioMargin":
+        return exclusion("NON_USDC_COLLATERAL", "Portfolio margin account. The bot does not support it.")
+    if mode not in ("unifiedAccount", "default", "disabled", "dexAbstraction"):
+        raise ValueError("Unknown account mode")
+    state = fetch({"type": "clearinghouseState", "user": address})
+    equity = float(state["marginSummary"]["accountValue"])
+    if mode == "unifiedAccount":
+        balances = fetch({"type": "spotClearinghouseState", "user": address})["balances"]
+        cash = sum(float(b["total"]) for b in balances if b["coin"] == "USDC")
+        if cash <= 0:
+            return exclusion("NON_USDC_COLLATERAL", "Unified account without USDC, so there is no equity to scale from.")
+        equity = max(cash, cash + sum(float(p["position"]["unrealizedPnl"]) for p in state["assetPositions"]))
+    if not equity >= MIN_EQUITY_USD:
+        return exclusion("LOW_EQUITY", f"Its equity is under ${MIN_EQUITY_USD:,}, too small to scale from.")
+    return None
+
+
+def pace_warning(rate: float | None) -> list[str]:
+    if rate is None or rate < 20:
+        return []
+    score = " The copyability score rates this pace as HFT_NOISE." if rate >= 80 else ""
+    return [f"About {rate:g} fills per day.{score} Delayed entries are riskier and fees add up. Try paper mode first."]
+
+
+def assess(address: str, row: dict | None, verdict: dict | None, fetch) -> dict:
+    """One wallet: eligible, or excluded with an exact reason. Anything unreadable is excluded, never assumed fine."""
+    out = {"address": address, "tracked": row is not None}
+    try:
+        if row:
+            rate = number(row.get("fills_day"))
+            out |= {"style": row.get("style"), "rank": number(row.get("rank")), "fills_per_day": rate}
+            if not row["copyable"]:
+                reason = text_or_none(row.get("filter_reason")) or "Trades too fast to copy (HFT or scalp filter)."
+                return out | {"eligible": False} | exclusion("HFT_OR_SCALP", reason)
+        else:
+            sample = analyze_fills(fetch({"type": "userFills", "user": address}), 200)
+            tier, rate = sample["classification"], sample["fills_per_day"]
+            out |= {
+                "classification": tier, "copyability_score": sample["copyability_score"], "fills_per_day": rate,
+                "estimated_hold_minutes": sample["estimated_hold_minutes"],
+            }  # fmt: skip
+            if not tier.startswith("COPYABLE"):
+                code = "TOO_FEW_FILLS" if tier == "INSUFFICIENT_DATA" else "HFT_OR_SCALP"
+                return out | {"eligible": False} | exclusion(code, sample["verdict_summary"])
+        problem = collateral_problem(address, verdict, fetch)
+    except UPSTREAM_ERRORS:
+        problem = exclusion("CHECK_FAILED", "It could not be checked right now, so it is left out. Try again in a minute.")
+    if problem:
+        return out | {"eligible": False} | problem
+    return out | {"eligible": True, "warnings": pace_warning(rate)}
+
+
+def assess_all(addresses: list[str], feed: dict | None, fetch) -> list[dict]:
+    """Check wallets four at a time, within 25 seconds in total."""
+    rows = feed["rows"] if feed else {}
+    verdicts = (LEADERS.get() or {"rows": {}})["rows"]
+    pool = ThreadPoolExecutor(4)
+    try:
+        # Each job gets the caller's context, because the HTTP server passes its shared cache that way.
+        jobs = [
+            pool.submit(copy_context().run, assess, a, rows.get(a), verdicts.get(a), fetch) for a in addresses
+        ]
+        done, _ = wait(jobs, timeout=25)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    late = exclusion("CHECK_FAILED", "The check took too long, so it is left out. Try again in a minute.")
+    return [
+        job.result() if job in done else {"address": a, "tracked": a in rows, "eligible": False, **late}
+        for a, job in zip(addresses, jobs)
+    ]
+
+
+def ranked(feed: dict, style: str) -> list[dict]:
+    return [row for row in feed["rows"].values() if row["copyable"] and style in ("any", row["style"])]
+
+
+def pick_top(feed: dict, style: str, fetch) -> tuple[list[dict], list[dict]]:
+    """The first three wallets in rank order that passed every check, and the ones skipped on the way.
+
+    At most twelve wallets are looked at, so a missing verdict list cannot start a flood of live checks.
+    """
+    picked, skipped = [], []
+    queue = [row["addr"].lower() for row in ranked(feed, style)[:12]]
+    while queue and len(picked) < PICK:
+        batch, queue = queue[:4], queue[4:]
+        for item in assess_all(batch, feed, fetch):
+            if len(picked) == PICK:
+                break
+            (picked if item["eligible"] else skipped).append(item)
+    return picked, skipped
+
+
+# Results
+
+
+def with_actions(item: dict) -> dict:
+    problem = item.get("reason") or item.get("ineligible_reason")
+    return item | {"copyharbor_actions": wallet_actions(item["address"], problem)}
+
+
+def top_wallets(limit: int, style: str, fetch) -> dict:
+    feed = feed_or_error()
+    picked, _ = pick_top(feed, style, fetch)
+    verdicts = (LEADERS.get() or {"rows": {}})["rows"]
+    confirmed = {item["address"] for item in picked}
+    wallets = []
+    for row in ranked(feed, style)[:limit]:
+        address = row["addr"].lower()
+        verdict = verdicts.get(address)
+        problem = collateral_problem(address, verdict, fetch) if verdict else None
+        drawdown = number(row.get("max_dd"))
+        positions = row.get("open_positions")
+        wallets.append(with_actions({
+            "address": address,
+            "rank": number(row.get("rank")),
+            "style": row["style"],
+            "score": number(row.get("score")),
+            "account_value_usd": number(row.get("av")),
+            "pnl_30d_usd": number(row.get("pnl_30d")),
+            "pnl_90d_usd": number(row.get("pnl_90d")),
+            "max_drawdown_pct": round(drawdown * 100, 2) if drawdown is not None else None,
+            "fills_per_day": number(row.get("fills_day")),
+            "median_hold_minutes": number(row.get("median_hold_min")),
+            "open_positions_count": len(positions) if isinstance(positions, list) else None,
+            "eligible": True if address in confirmed else (problem is None if verdict else None),
+            "ineligible_reason": problem["reason"] if problem else None,
+        }))  # fmt: skip
+    top = [item["address"] for item in picked]
+    return {
+        "data_time": datetime.fromtimestamp(feed["time"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "style": style,
+        "wallets": wallets,
+        "eligible_note": "false: the copy bot would open nothing from this wallet now. null: not checked.",
+        "copyharbor_actions": {
+            "top3_wallets": top,
+            "copy_top3_launch_url": app_url(top, paper=False) if top else None,
+            "paper_top3_launch_url": app_url(top, paper=True) if top else None,
+        },
+        "fee_summary": fee_summary(),
+        "risk_note": RISK_NOTE,
+    }
+
+
+def fee_summary() -> dict:
+    return {
+        "builder_fee_pct_per_live_fill": FEE_PCT,
+        "charged_on": "Every live copied fill, opens and closes, on top of Hyperliquid's own fee.",
+        "builder_address": BUILDER_ADDRESS,
+        "subscription_usd": 0,
+        "paper_mode": "free",
+        "custody": "Non-custodial. A trade-only agent key signs orders. It cannot withdraw or transfer.",
+    }
+
+
+def recommended_limits(budget_usd: float, max_leverage: float) -> dict:
+    """Caps that keep total exposure inside the budget. The ratios are CopyHarbor's defaults for $200."""
+    total = min(budget_usd, 25_000)  # the hosted app accepts no more
+    return {
+        # Hyperliquid's minimum order is $10, and the bot fills a cap to 90%.
+        "max_order_usd": round(min(max(total * 0.25, 12), 5000), 2),
+        "max_coin_usd": round(max(total * 0.6, 12), 2),
+        "max_total_usd": round(total, 2),
+        "max_leverage": round(max_leverage, 2),
+        "max_daily_loss_usd": round(max(total * 0.125, 5), 2),
+    }
+
+
+def cli_commands(wallets: list[dict], limits: dict, budget_usd: float, paper: bool) -> list[str]:
+    follow = " ".join(f"{'--follow' if w['tracked'] else '--leader'} {w['address']}" for w in wallets)
+    values = limits | ({"dry_run_equity_usd": round(budget_usd, 2)} if paper else {})
+    edits = " ".join(f"-e 's/^{name} = [0-9.]*/{name} = {value}/'" for name, value in values.items())
+    commands = [
+        f"git clone {REPO} && cd hypertape",
+        "uv sync --frozen --no-dev --extra copy && source .venv/bin/activate",
+        f"hypertape-copy init {'' if paper else '--account 0xYOUR_ACCOUNT '}{follow} --json",
+        f"sed -i.bak {edits} {CONFIG}",
+    ]
+    if paper:
+        return [*commands, "hypertape-copy run --once --json", "hypertape-copy run", "hypertape-copy status --json"]
+    return [
+        *commands,
+        "hypertape-copy run --once --json",
+        "# The user opens connect_url from the init output and signs both approvals in their own wallet.",
+        f'# The user then sets mode = "live" in {CONFIG}. Do not do this for them without a clear yes.',
+        "hypertape-copy run --live",
+    ]
+
+
+def copy_plan(addresses: list[str], budget_usd: float, max_leverage: float, mode: str, fetch) -> dict:
+    """Check the wallets, or pick three, and return links, limits and commands. Places nothing."""
+    if addresses:
+        checked = assess_all(addresses, FEED.get(), fetch)
+        eligible = [item for item in checked if item["eligible"]]
+        excluded = [item for item in checked if not item["eligible"]]
+    else:
+        eligible, excluded = pick_top(feed_or_error(), "any", fetch)
+    paper = mode == "paper"
+    limits = recommended_limits(budget_usd, max_leverage)
+    notes = [
+        "max_total_usd caps the total size of open positions, not the margin. The bot sizes each trade from account equity.",
+        "The launch link carries the wallets and the mode only. Enter recommended_limits in the app before starting.",
+    ]
+    if budget_usd > limits["max_total_usd"]:
+        notes.append("The hosted app allows at most $25,000 of total exposure, so the limits stop there.")
+    if eligible and limits["max_total_usd"] / len(eligible) < 50:
+        notes.append("This budget is small for this many wallets. Orders under Hyperliquid's $10 minimum are not copied.")
+    links = [item["address"] for item in eligible]
+    return {
+        "mode": mode,
+        "selection": "requested" if addresses else "auto_top3",
+        "budget_usd": budget_usd,
+        "eligible_wallets": [with_actions(item) for item in eligible],
+        "excluded_wallets": [with_actions(item) for item in excluded],
+        "recommended_limits": limits,
+        "notes": notes,
+        "hosted_launch_url": app_url(links, paper) if links else None,
+        "self_hosted_cli_commands": cli_commands(eligible, limits, budget_usd, paper) if links else [],
+        "fee_summary": fee_summary(),
+        "key_safety": "Never ask for, accept or store the private key or seed phrase of a main wallet.",
+        "risk_note": RISK_NOTE,
+        "read_only": "This plan placed no order and changed nothing. The user starts copying.",
+    }
+
+
+# Text for resources
+
+
+OVERVIEW = f"""\
+# CopyHarbor overview for AI agents
+
+CopyHarbor ({SITE}) copies Hyperliquid wallets from the user's own account. It is non-custodial: a trade-only
+agent key signs orders and cannot withdraw. The engine is open source: {REPO}
+
+## Cost
+
+| Item | Price |
+| --- | --- |
+| Subscription | $0 |
+| Paper Mode, leaderboard, scanner, JSON feed, this MCP server | free |
+| Live copied fill | {FEE_PCT}% builder fee to `{BUILDER_ADDRESS}`, on opens and closes, on top of Hyperliquid's own fee |
+
+The user approves the builder fee in their own wallet and can set it back to 0% at any time.
+
+## Launch links
+
+- Paper: `{SITE}/app/?wallets=<addr1>,<addr2>&mode=paper`
+- Live setup: `{SITE}/app/?wallets=<addr1>,<addr2>`
+
+Use 1 to {MAX_WALLETS} addresses. A link only preselects wallets and the mode. The user signs in, sets limits and starts.
+
+## Hosted or self-hosted
+
+- Hosted app: our server creates the agent key and stores it encrypted.
+- `hypertape-copy`: the same engine on the user's computer, which keeps the key. Every command accepts `--json`.
+
+## Data
+
+- Wallet feed: {FEED_URL}
+- Recent moves: {SITE}/feed/moves.json
+- One wallet, any address: `{SITE}/w/<addr>`
+
+{RISK_NOTE}
+"""
+
+WORKFLOW = """\
+# Helping a user copy Hyperliquid wallets
+
+1. Ask for the budget and whether they want paper or live. Suggest paper first.
+2. Find wallets with `hyperliquid_top_wallets`, or check the user's own choice with `hyperliquid_wallet_copyability`.
+   A high profit does not mean that a wallet can be copied. HFT and scalp wallets cannot.
+3. Call `hyperliquid_build_copy_plan` with the wallets, `budget_usd`, `max_leverage` and `mode`.
+4. Show the eligible wallets, each excluded wallet with its reason, the limits, the fee and the risk.
+5. Give the user `hosted_launch_url`, or `self_hosted_cli_commands` if they want to keep the key on their computer.
+6. The user signs in and starts. This server cannot trade, and it never needs a key.
+
+## Rules
+
+- Never ask for, accept or store a main wallet private key or seed phrase. Live copying uses a trade-only agent key.
+- Do not switch from paper to live, clear a kill switch or raise a limit without a clear yes from the user.
+- State the fee: 0.03% per live copied fill, on top of Hyperliquid's own fee. Paper Mode is free.
+- Do not promise returns. Copy trading can lose money.
+- `CHECK_FAILED` means unknown, not safe. Try again before you include that wallet.
+"""

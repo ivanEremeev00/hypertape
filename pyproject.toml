@@ -65,7 +65,7 @@ hypertape-cli = "hl_snapshot:main"
 hypertape-copy = "hypertape_copy.cli:main"
 
 [tool.setuptools]
-py-modules = ["hl_snapshot", "hypertape_mcp", "hypertape_http", "copyability"]
+py-modules = ["hl_snapshot", "hypertape_mcp", "hypertape_http", "copyability", "copyharbor"]
 packages = ["hypertape_copy"]
 package-dir = { "hypertape_copy" = "src/hypertape_copy" }
 

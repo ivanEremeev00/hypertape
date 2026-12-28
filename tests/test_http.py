@@ -45,7 +45,7 @@ class HTTPTests(unittest.TestCase):
     def test_health_and_discovery(self):
         status, _, info = self.request(method="GET", path="/healthz")
         self.assertEqual(status, 200)
-        self.assertEqual(info, {"status": "ok", "server": "hypertape-mcp", "version": "1.3.1", "tools": 6})
+        self.assertEqual(info, {"status": "ok", "server": "hypertape-mcp", "version": "1.3.1", "tools": 8})
         for method in ("GET", "DELETE"):
             status, headers, _ = self.request(method=method)
             self.assertEqual(status, 405)
@@ -85,8 +85,8 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual((status, headers["Content-Length"], data), (202, "0", None))
         status, _, reply = self.request(rpc("tools/list"), **session)
         self.assertEqual(status, 200)
-        self.assertEqual(len(reply["result"]["tools"]), 6)
-        for method, result in [("ping", {}), ("resources/list", {"resources": []}), ("prompts/list", {"prompts": []})]:
+        self.assertEqual(len(reply["result"]["tools"]), 8)
+        for method, result in [("ping", {}), ("resources/templates/list", {"resourceTemplates": []})]:
             self.assertEqual(self.request(rpc(method))[2], {"jsonrpc": "2.0", "id": 0, "result": result})
         self.assertEqual(self.request(rpc("ping"), **{"MCP-Protocol-Version": "invalid"})[0], 400)
 

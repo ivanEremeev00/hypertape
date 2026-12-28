@@ -17,6 +17,7 @@ import hypertape_mcp as mcp
 
 BODY_LIMIT = 64 * 1024
 MCP_PATHS = ("/mcp", "/mcp/")
+MANIFEST_PATHS = ("/.well-known/mcp.json", "/mcp/manifest.json")
 ORIGIN = re.compile(
     r"https://(?:copy|hypertape)\.tgharbor\.fyi|https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?",
     re.IGNORECASE,
@@ -151,6 +152,8 @@ class MCPHandler(BaseHTTPRequestHandler):
                 "status": "ok", "server": mcp.SERVER_INFO["name"],
                 "version": mcp.SERVER_VERSION, "tools": len(mcp.TOOLS),
             })
+        if path in MANIFEST_PATHS and self.command == "GET":
+            return self.reply(200, mcp.manifest())
         if path not in MCP_PATHS:
             return self.error(404, "Not found")
         if self.command == "OPTIONS":
@@ -186,7 +189,8 @@ class MCPHandler(BaseHTTPRequestHandler):
         if batch and (not message or version != "2025-03-26"):
             return self.error(400, "Invalid batch")
         messages = message if batch else [message]
-        if len(messages) > 1 and not self.allowed(len(messages) - 1):
+        extra = sum(map(mcp.call_cost, messages)) - 1  # the first unit was charged above
+        if extra and not self.allowed(extra):
             return
         token = mcp.INFO_CACHE.set(self.server.cache)
         try:

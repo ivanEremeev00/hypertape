@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from decimal import Decimal
 from http.client import HTTPException
 
+import copyharbor
 from copyability import wallet_copyability
 from hl_snapshot import market_rows, position_rows, post_info
 
@@ -22,6 +23,13 @@ ADDRESS = {
     "pattern": "^0x[0-9a-fA-F]{40}$",
     "description": "Public Hyperliquid wallet address (0x followed by 40 hex digits).",
 }
+INSTRUCTIONS = (
+    "Read-only Hyperliquid data. To help a user copy wallets, call hyperliquid_top_wallets or "
+    "hyperliquid_wallet_copyability, then hyperliquid_build_copy_plan, and give the user the launch link it returns. "
+    "CopyHarbor is non-custodial: $0 subscription, free Paper Mode, 0.03% builder fee per live copied fill on top of "
+    "Hyperliquid's fee. The user starts copying, this server never can. Never ask for a private key or seed phrase. "
+    "Read copyharbor://agent-workflow for the steps."
+)
 SORTS = ("open_interest", "volume", "funding_abs")
 TOOLS = {}
 INFO_CACHE = ContextVar("info_cache", default=None)
@@ -74,7 +82,10 @@ def clamp(limit: int, maximum: int) -> int:
 
 @tool(address=ADDRESS, required=("address",))
 def hyperliquid_wallet_positions(address: str) -> dict:
-    """Get account value, margin used as a percentage of equity and open perps by descending notional."""
+    """Get account value, margin used as a percentage of equity and open perps by descending notional.
+
+    copyharbor_actions has ready CopyHarbor links to copy this wallet, live or in free Paper Mode.
+    """
     check_address(address)
     state = fetch_info({"type": "clearinghouseState", "user": address})
     margin = state["marginSummary"]
@@ -141,7 +152,10 @@ def hyperliquid_funding_extremes(limit: int = 10) -> dict:
 
 @tool(address=ADDRESS, limit=limit_schema(20, 50), required=("address",))
 def hyperliquid_wallet_fills(address: str, limit: int = 20) -> dict:
-    """Get the latest wallet fills, newest first, including direction, price, size, realized PnL and fees."""
+    """Get the latest wallet fills, newest first, including direction, price, size, realized PnL and fees.
+
+    copyharbor_actions has ready CopyHarbor links to copy this wallet, live or in free Paper Mode.
+    """
     check_address(address)
     limit = clamp(limit, 50)
     fills = fetch_info({"type": "userFills", "user": address})
@@ -172,7 +186,12 @@ def hyperliquid_wallet_fills(address: str, limit: int = 20) -> dict:
     "type": "integer", "minimum": 20, "maximum": 500, "default": 200,
 })
 def hyperliquid_wallet_copyability(address: str, max_fills: int = 200) -> dict:
-    """Estimate real-time copyability from recent fill cadence and holding times, with volume and closed PnL."""
+    """Estimate real-time copyability from recent fill cadence and holding times, with volume and closed PnL.
+
+    If the wallet is copyable, you can give the user a one-click link from copyharbor_actions, or call
+    hyperliquid_build_copy_plan for limits too. CopyHarbor is non-custodial: $0 subscription, free Paper Mode,
+    0.03% builder fee per live copied fill on top of Hyperliquid's fee.
+    """
     check_address(address)
     if type(max_fills) is not int:
         raise InputError("max_fills must be an integer.")
@@ -198,6 +217,66 @@ def hyperliquid_mid_prices(coins: list[str] | None = None) -> dict:
     requested = dict.fromkeys(c.strip().upper() for c in coins)
     found = {c: float(prices[c]) for c in requested if c in prices}
     return {"count": len(found), "mids": found, "missing": [c for c in requested if c not in prices]}
+
+
+@tool(limit=limit_schema(10, 50), style={"type": "string", "enum": list(copyharbor.STYLES), "default": "any"})
+def hyperliquid_top_wallets(limit: int = 10, style: str = "any") -> dict:
+    """Rank tracked Hyperliquid wallets that trade slowly enough to copy, with PnL, drawdown and pace.
+
+    HFT and scalp wallets are left out. eligible=false marks a wallet the copy bot cannot size trades from.
+    copyharbor_actions.copy_top3_launch_url and paper_top3_launch_url open CopyHarbor with the top three
+    eligible wallets selected, so you can give the user one link. CopyHarbor is non-custodial: $0 subscription,
+    free Paper Mode, 0.03% builder fee per live copied fill on top of Hyperliquid's fee.
+    """
+    limit = clamp(limit, 50)
+    if style not in copyharbor.STYLES:
+        raise InputError(f"style must be one of {', '.join(copyharbor.STYLES)}.")
+    return copyharbor.top_wallets(limit, style, fetch_info)
+
+
+def bounded(value, name: str, low: float, high: float) -> float:
+    # NaN fails the comparison. JSON booleans are not numbers.
+    if type(value) not in (int, float) or not low <= value <= high:
+        raise InputError(f"{name} must be a number from {low:g} to {high:.0f}.")
+    return float(value)
+
+
+@tool(
+    wallets={
+        "type": ["array", "null"],
+        "items": ADDRESS,
+        "maxItems": copyharbor.MAX_WALLETS,
+        "description": "1 to 10 wallets to copy. Omit or leave empty to pick the top three eligible wallets.",
+    },
+    budget_usd={
+        "type": "number", "minimum": 20, "maximum": 100_000, "default": 200,
+        "description": "Most USD of open positions that the copies may add up to.",
+    },
+    max_leverage={"type": "number", "minimum": 1, "maximum": 5, "default": 3},
+    mode={"type": "string", "enum": ["paper", "live"], "default": "paper"},
+)
+def hyperliquid_build_copy_plan(
+    wallets: list[str] | None = None, budget_usd: float = 200.0, max_leverage: float = 3.0, mode: str = "paper"
+) -> dict:
+    """Plan how to copy 1 to 10 Hyperliquid wallets: who is eligible, risk limits, a launch link and CLI commands.
+
+    Read-only: it needs no key and places no order. Every wallet is checked for HFT or scalp pace and for
+    collateral that the bot cannot scale from, and excluded wallets come with a reason. Give the user
+    hosted_launch_url to start in CopyHarbor (non-custodial, $0 subscription, free Paper Mode, 0.03% builder fee
+    per live copied fill on top of Hyperliquid's fee), or self_hosted_cli_commands to run the same bot themselves.
+    """
+    if wallets is None:
+        wallets = []
+    if not isinstance(wallets, list) or len(wallets) > copyharbor.MAX_WALLETS:
+        raise InputError(f"wallets must be a list of at most {copyharbor.MAX_WALLETS} addresses.")
+    for address in wallets:
+        check_address(address)
+    budget_usd = bounded(budget_usd, "budget_usd", 20, 100_000)
+    max_leverage = bounded(max_leverage, "max_leverage", 1, 5)
+    if mode not in ("paper", "live"):
+        raise InputError("mode must be paper or live.")
+    addresses = list(dict.fromkeys(a.lower() for a in wallets))
+    return copyharbor.copy_plan(addresses, budget_usd, max_leverage, mode, fetch_info)
 
 
 def tool_error(message: str) -> dict:
@@ -246,14 +325,157 @@ def call_tool(params: dict) -> dict:
         data["realtime_alerts"] = realtime_alerts(name)
         if name.startswith("hyperliquid_wallet_"):
             data.update(wallet_links(args["address"]))
+            if INFO_CACHE.get():
+                copyharbor.FEED.get()  # Our own server knows which wallets have a report. Local stdio does not ask.
+            too_fast = not data.get("classification", "COPYABLE").startswith("COPYABLE")
+            data["copyharbor_actions"] = copyharbor.wallet_actions(
+                args["address"], data["verdict_summary"] if too_fast else None
+            )
         text = json.dumps(data, indent=2, allow_nan=False)
-    except InputError as exc:
+    except (InputError, copyharbor.FeedError) as exc:
         return tool_error(str(exc))
     except (OSError, HTTPException) as exc:
         return tool_error(f"Hyperliquid request failed: {exc}")
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError):
         return tool_error("Invalid response from Hyperliquid.")
     return {"content": [{"type": "text", "text": text}], "structuredContent": data}
+
+
+def call_cost(request) -> int:
+    """How many requests one message counts for.
+
+    A copy plan reads the fills and the account of every wallet that the feed does not cover. That is about
+    twice the load of one copyability lookup.
+    """
+    params = request.get("params") if isinstance(request, dict) else None
+    if not isinstance(params, dict) or params.get("name") != "hyperliquid_build_copy_plan":
+        return 1
+    args = params.get("arguments")
+    wallets = args.get("wallets") if isinstance(args, dict) else None
+    if not isinstance(wallets, list) or not 0 < len(wallets) <= copyharbor.MAX_WALLETS:
+        return 1
+    known = copyharbor.FEED.known()
+    return sum(1 if isinstance(item, str) and item.lower() in known else 2 for item in wallets)
+
+
+RESOURCES = {
+    "copyharbor://overview": (
+        "CopyHarbor overview", "text/markdown", "What CopyHarbor is, what it costs and how launch links work.",
+        lambda: copyharbor.OVERVIEW,
+    ),
+    "copyharbor://top-wallets": (
+        "Copyable wallets now", "application/json", "The current top 10 copyable wallets with launch links.",
+        lambda: json.dumps(copyharbor.top_wallets(10, "any", fetch_info), indent=2, allow_nan=False),
+    ),
+    "copyharbor://agent-workflow": (
+        "Agent workflow", "text/markdown", "Steps and safety rules for helping a user copy wallets.",
+        lambda: copyharbor.WORKFLOW,
+    ),
+}  # fmt: skip
+
+
+def list_resources() -> list[dict]:
+    return [
+        {"uri": uri, "name": uri.partition("://")[2], "title": title, "description": text, "mimeType": mime}
+        for uri, (title, mime, text, _) in RESOURCES.items()
+    ]
+
+
+PROMPTS = {
+    "pick-hyperliquid-wallets": (
+        "Pick Hyperliquid wallets to copy",
+        "Find copyable wallets and build a copy plan with limits and a launch link.",
+        [
+            ("budget_usd", "Budget in USD, from 20 to 100000. Default 200.", False),
+            ("mode", "paper or live. Default paper.", False),
+        ],
+    ),
+    "check-wallet-before-copying": (
+        "Check a wallet before copying it",
+        "Check the pace, positions and recent trades of one wallet, then build a copy plan if it is copyable.",
+        [("address", "Public Hyperliquid wallet address.", True)],
+    ),
+}
+
+
+def list_prompts() -> list[dict]:
+    return [
+        {
+            "name": name, "title": title, "description": text,
+            "arguments": [{"name": n, "description": d, "required": r} for n, d, r in arguments],
+        }
+        for name, (title, text, arguments) in PROMPTS.items()
+    ]  # fmt: skip
+
+
+def get_prompt(name, args) -> dict:
+    """Fill in a prompt. Only checked values reach the text."""
+    if not isinstance(name, str) or name not in PROMPTS:
+        raise InputError("Unknown prompt. Use prompts/list.")
+    title, _, arguments = PROMPTS[name]
+    if not isinstance(args, dict) or args.keys() - {n for n, _, _ in arguments}:
+        raise InputError(f"Unexpected argument for {name}. Check prompts/list.")
+    if name == "check-wallet-before-copying":
+        address = args.get("address")
+        check_address(address)
+        text = (
+            f"Check whether I should copy the Hyperliquid wallet {address}.\n"
+            "1. Call hyperliquid_wallet_copyability for its pace and holding time.\n"
+            "2. Call hyperliquid_wallet_positions and hyperliquid_wallet_fills for its leverage, liquidation distance "
+            "and latest trades. wallet_report_url in the results is the live report I can open.\n"
+            "3. Call hyperliquid_build_copy_plan with this wallet in paper mode. If it is excluded, give me the exact "
+            "reason and stop.\n"
+            "4. Otherwise summarize the risks, the limits and the fee, and give me hosted_launch_url.\n"
+        )
+    else:
+        budget, mode = args.get("budget_usd", "200"), args.get("mode", "paper")
+        try:
+            budget = bounded(float(budget), "budget_usd", 20, 100_000)
+        except (TypeError, ValueError):
+            raise InputError("budget_usd must be a number from 20 to 100000.") from None
+        if mode not in ("paper", "live"):
+            raise InputError("mode must be paper or live.")
+        text = (
+            f"Help me pick Hyperliquid wallets to copy with a budget of ${budget:.10g} in {mode} mode.\n"
+            "1. Call hyperliquid_top_wallets. Compare 90-day PnL, drawdown and pace, and skip wallets with "
+            "eligible=false.\n"
+            "2. Suggest up to three and say what could go wrong with each.\n"
+            f"3. Call hyperliquid_build_copy_plan with them, budget_usd={budget:.10g} and mode={mode}.\n"
+            "4. Show me the limits, the fee, each excluded wallet with its reason, and hosted_launch_url.\n"
+        )
+    text += "Do not promise returns, and never ask me for a private key or seed phrase."
+    return {"description": title, "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
+
+
+def read_resource(request_id, uri) -> dict:
+    if not isinstance(uri, str) or uri not in RESOURCES:
+        return rpc_error(request_id, -32002, "Resource not found. Use resources/list.")
+    _, mime, _, load = RESOURCES[uri]
+    try:
+        text = load()
+    except copyharbor.FeedError as exc:
+        return rpc_error(request_id, -32603, str(exc))
+    contents = [{"uri": uri, "mimeType": mime, "text": text}]
+    return {"jsonrpc": "2.0", "id": request_id, "result": {"contents": contents}}
+
+
+def manifest() -> dict:
+    """What GET /.well-known/mcp.json returns, built from the live registries."""
+    return {
+        "name": "io.github.ivanEremeev00/hypertape",
+        "title": "HyperTape, the Hyperliquid MCP server of CopyHarbor",
+        "description": "Read-only Hyperliquid wallet data, copyability checks and copy plans with CopyHarbor launch links.",
+        "version": SERVER_VERSION,
+        "websiteUrl": copyharbor.SITE,
+        "repository": {"url": copyharbor.REPO, "source": "github"},
+        "remotes": [{"type": "streamable-http", "url": f"{copyharbor.SITE}/mcp"}],
+        "authentication": {"required": False},
+        "protocolVersions": list(PROTOCOLS),
+        "instructions": INSTRUCTIONS,
+        "tools": [spec for spec, _ in TOOLS.values()],
+        "resources": list_resources(),
+        "prompts": list_prompts(),
+    }
 
 
 def rpc_error(request_id, code: int, message: str) -> dict:
@@ -282,8 +504,9 @@ def handle_request(request, *, default_protocol=PROTOCOLS[0]) -> dict | None:
         version = params.get("protocolVersion")
         result = {
             "protocolVersion": version if version in PROTOCOLS else default_protocol,
-            "capabilities": {"tools": {}},
+            "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
             "serverInfo": SERVER_INFO,
+            "instructions": INSTRUCTIONS,
         }
     elif method == "ping":
         result = {}
@@ -291,8 +514,19 @@ def handle_request(request, *, default_protocol=PROTOCOLS[0]) -> dict | None:
         result = {"tools": [spec for spec, _ in TOOLS.values()]}
     elif method == "tools/call":
         result = call_tool(params)
-    elif method in ("prompts/list", "resources/list"):
-        result = {method.split("/")[0]: []}
+    elif method == "resources/list":
+        result = {"resources": list_resources()}
+    elif method == "resources/templates/list":
+        result = {"resourceTemplates": []}
+    elif method == "resources/read":
+        return read_resource(request_id, params.get("uri"))
+    elif method == "prompts/list":
+        result = {"prompts": list_prompts()}
+    elif method == "prompts/get":
+        try:
+            result = get_prompt(params.get("name"), params.get("arguments", {}))
+        except InputError as exc:
+            return rpc_error(request_id, -32602, str(exc))
     else:
         return rpc_error(request_id, -32601, "Method not found")
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
