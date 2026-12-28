@@ -52,17 +52,30 @@ class BusyError(Exception):
 # Links
 
 
-def app_url(addresses: list[str], paper: bool) -> str:
-    return f"{SITE}/app/?wallets={','.join(a.lower() for a in addresses)}{'&mode=paper' if paper else ''}"
+def trade_settings(direction: str = "copy", stop_loss_pct: float | None = None, take_profit_pct: float | None = None):
+    """How to trade the wallets. Percentages keep two decimals, the same in links, commands and results."""
+    stops = {"stop_loss_pct": stop_loss_pct, "take_profit_pct": take_profit_pct}
+    return {"direction": direction, **{k: None if v is None else round(float(v), 2) for k, v in stops.items()}}
 
 
-def wallet_actions(address: str, problem: str | None = None) -> dict:
+def app_url(addresses: list[str], paper: bool, trade: dict | None = None) -> str:
+    """A launch link. Settings at their default are left out: the app reads a missing one as copy or off."""
+    trade = trade or trade_settings()
+    query = [f"wallets={','.join(a.lower() for a in addresses)}"]
+    query += ["mode=paper"] if paper else []
+    query += ["direction=fade"] if trade["direction"] == "fade" else []
+    query += [f"{key}={trade[name]:g}" for key, name in (("sl", "stop_loss_pct"), ("tp", "take_profit_pct"))
+              if trade[name] is not None]  # fmt: skip
+    return f"{SITE}/app/?{'&'.join(query)}"
+
+
+def wallet_actions(address: str, problem: str | None = None, trade: dict | None = None) -> dict:
     """Ready links for one wallet. /w/ reads any address live, a tracked one also has a Markdown report."""
     address = address.lower()
     page = f"wallets/{address}.md" if address in FEED.known() else f"w/{address}"
     return {
-        "copy_launch_url": app_url([address], paper=False),
-        "paper_launch_url": app_url([address], paper=True),
+        "copy_launch_url": app_url([address], False, trade),
+        "paper_launch_url": app_url([address], True, trade),
         "wallet_markdown_url": f"{SITE}/{page}",
         **({"warning": f"Not recommended to copy: {problem}"} if problem else {}),
     }
@@ -279,9 +292,9 @@ def pick_top(feed: dict, style: str, fetch) -> tuple[list[dict], list[dict]]:
 # Results
 
 
-def with_actions(item: dict) -> dict:
+def with_actions(item: dict, trade: dict | None = None) -> dict:
     problem = item.get("reason") or item.get("ineligible_reason")
-    return item | {"copyharbor_actions": wallet_actions(item["address"], problem)}
+    return item | {"copyharbor_actions": wallet_actions(item["address"], problem, trade)}
 
 
 def top_wallets(limit: int, style: str, fetch) -> dict:
@@ -351,8 +364,11 @@ def recommended_limits(budget_usd: float, max_leverage: float) -> dict:
     }
 
 
-def cli_commands(wallets: list[dict], limits: dict, budget_usd: float, paper: bool) -> list[str]:
+def cli_commands(wallets: list[dict], limits: dict, budget_usd: float, paper: bool, trade: dict) -> list[str]:
     follow = " ".join(f"{'--follow' if w['tracked'] else '--leader'} {w['address']}" for w in wallets)
+    follow += " --direction fade" if trade["direction"] == "fade" else ""
+    for name in ("stop_loss_pct", "take_profit_pct"):
+        follow += f" --{name.replace('_', '-')} {trade[name]:g}" if trade[name] is not None else ""
     values = limits | ({"dry_run_equity_usd": round(budget_usd, 2)} if paper else {})
     edits = " ".join(f"-e 's/^{name} = [0-9.]*/{name} = {value}/'" for name, value in values.items())
     commands = [
@@ -372,7 +388,9 @@ def cli_commands(wallets: list[dict], limits: dict, budget_usd: float, paper: bo
     ]
 
 
-def copy_plan(addresses: list[str], budget_usd: float, max_leverage: float, mode: str, fetch) -> dict:
+def copy_plan(
+    addresses: list[str], budget_usd: float, max_leverage: float, mode: str, fetch, trade: dict | None = None
+) -> dict:
     """Check the wallets, or pick three, and return links, limits and commands. Places nothing."""
     if addresses:
         checked = assess_all(addresses, FEED.get(), fetch)
@@ -380,12 +398,23 @@ def copy_plan(addresses: list[str], budget_usd: float, max_leverage: float, mode
         excluded = [item for item in checked if not item["eligible"]]
     else:
         eligible, excluded = pick_top(feed_or_error(), "any", fetch)
-    paper = mode == "paper"
+    paper, trade = mode == "paper", trade or trade_settings()
     limits = recommended_limits(budget_usd, max_leverage)
     notes = [
         "max_total_usd caps the total size of open positions, not the margin. The bot sizes each trade from account equity.",
-        "The launch link carries the wallets and the mode only. Enter recommended_limits in the app before starting.",
+        "The launch link carries wallets, mode, direction and stops. Enter recommended_limits in the app before starting.",
     ]
+    if trade["direction"] == "fade":
+        notes.append(
+            "Fade takes the opposite side of every position. It loses when these wallets win, so their past profits "
+            "count against it. The bot also pays fees."
+        )
+    if trade["stop_loss_pct"] is not None or trade["take_profit_pct"] is not None:
+        notes.append(
+            "Stop-loss and take-profit are percent price moves from the average entry, before leverage. The bot checks "
+            "them on every pass, about every 15 seconds, so a gap can close worse than the set value. That side of the "
+            "coin then stays closed until the wallets close or flip."
+        )
     if budget_usd > limits["max_total_usd"]:
         notes.append("The hosted app allows at most $25,000 of total exposure, so the limits stop there.")
     if eligible and limits["max_total_usd"] / len(eligible) < 50:
@@ -393,14 +422,15 @@ def copy_plan(addresses: list[str], budget_usd: float, max_leverage: float, mode
     links = [item["address"] for item in eligible]
     return {
         "mode": mode,
+        **trade,
         "selection": "requested" if addresses else "auto_top3",
         "budget_usd": budget_usd,
-        "eligible_wallets": [with_actions(item) for item in eligible],
-        "excluded_wallets": [with_actions(item) for item in excluded],
+        "eligible_wallets": [with_actions(item, trade) for item in eligible],
+        "excluded_wallets": [with_actions(item, trade) for item in excluded],
         "recommended_limits": limits,
         "notes": notes,
-        "hosted_launch_url": app_url(links, paper) if links else None,
-        "self_hosted_cli_commands": cli_commands(eligible, limits, budget_usd, paper) if links else [],
+        "hosted_launch_url": app_url(links, paper, trade) if links else None,
+        "self_hosted_cli_commands": cli_commands(eligible, limits, budget_usd, paper, trade) if links else [],
         "fee_summary": fee_summary(),
         "key_safety": "Never ask for, accept or store the private key or seed phrase of a main wallet.",
         "risk_note": RISK_NOTE,
@@ -432,7 +462,13 @@ The user approves the builder fee in their own wallet and can set it back to 0% 
 - Paper: `{SITE}/app/?wallets=<addr1>,<addr2>&mode=paper`
 - Live setup: `{SITE}/app/?wallets=<addr1>,<addr2>`
 
-Use 1 to {MAX_WALLETS} addresses. A link only preselects wallets and the mode. The user signs in, sets limits and starts.
+Use 1 to {MAX_WALLETS} addresses. Optional settings for each position:
+
+- `&direction=fade` takes the opposite side of the wallets. Without it the app copies them.
+- `&sl=8` sets a stop-loss at an 8% price move against the entry, 1 to 95.
+- `&tp=20` sets a take-profit at a 20% price move in its favor, 1 to 500.
+
+A link only preselects these. The user signs in, sets limits and starts.
 
 ## Hosted or self-hosted
 
@@ -455,6 +491,7 @@ WORKFLOW = """\
 2. Find wallets with `hyperliquid_top_wallets`, or check the user's own choice with `hyperliquid_wallet_copyability`.
    A high profit does not mean that a wallet can be copied. HFT and scalp wallets cannot.
 3. Call `hyperliquid_build_copy_plan` with the wallets, `budget_usd`, `max_leverage` and `mode`.
+   If the user wants them, add `direction="fade"` (the opposite side), `stop_loss_pct` and `take_profit_pct`.
 4. Show the eligible wallets, each excluded wallet with its reason, the limits, the fee and the risk.
 5. Give the user `hosted_launch_url`, or `self_hosted_cli_commands` if they want to keep the key on their computer.
 6. The user signs in and starts. This server cannot trade, and it never needs a key.

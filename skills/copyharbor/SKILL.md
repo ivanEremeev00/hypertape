@@ -7,7 +7,7 @@ compatibility: Needs internet access. The self-hosted bot needs uv, git and Linu
 
 # CopyHarbor
 
-CopyHarbor (https://copy.tgharbor.fyi) copies Hyperliquid wallets from the user's own account. Its open-source engine is `hypertape-copy`.
+CopyHarbor (https://copy.tgharbor.fyi) copies Hyperliquid wallets from the user's own account. Its open-source engine is `hypertape-copy`. This skill is for version 1.4.0.
 
 - Cost: $0 subscription, free Paper Mode, 0.03% builder fee per live copied fill (opens and closes), on top of Hyperliquid's own fee.
 - Non-custodial: a trade-only agent key signs orders. It cannot withdraw, but it can lose money by trading.
@@ -35,9 +35,9 @@ curl -s https://copy.tgharbor.fyi/mcp -H 'Content-Type: application/json' -d '{"
 ```
 
 1. `hyperliquid_top_wallets` lists copyable wallets. For a wallet the user names, call `hyperliquid_wallet_copyability`.
-2. `hyperliquid_build_copy_plan` takes `wallets` (up to 10, or none to pick three), `budget_usd` (20 to 100000), `max_leverage` (1 to 5) and `mode` (`paper` or `live`).
+2. `hyperliquid_build_copy_plan` takes `wallets` (up to 10, or none to pick three), `budget_usd` (20 to 100000), `max_leverage` (1 to 5) and `mode` (`paper` or `live`). Optional: `direction` (`copy`, or `fade` for the opposite side), `stop_loss_pct` (1 to 95) and `take_profit_pct` (1 to 500).
 3. Show `eligible_wallets`, every `excluded_wallets` reason, `recommended_limits`, the fee and the risk.
-4. Give the user `hosted_launch_url`. The link selects wallets and the mode. The user signs in, enters the limits and starts.
+4. Give the user `hosted_launch_url`. The link selects wallets, the mode, the direction and the stops. The user signs in, enters the limits and starts.
 
 `CHECK_FAILED` means unknown, not safe. The public server checks about one wallet outside the feed per minute for all users together. When it is busy, the reason says how long to wait. The server allows 60 calls a minute per IP, and a plan counts up to two per wallet.
 
@@ -46,7 +46,9 @@ curl -s https://copy.tgharbor.fyi/mcp -H 'Content-Type: application/json' -d '{"
 - Paper: `https://copy.tgharbor.fyi/app/?wallets=<addr1>,<addr2>&mode=paper`
 - Live setup: `https://copy.tgharbor.fyi/app/?wallets=<addr1>,<addr2>`
 
-Use 1 to 10 addresses of `0x` and 40 hex digits.
+Use 1 to 10 addresses of `0x` and 40 hex digits. Add `&direction=fade` to take the opposite side, `&sl=8` for a stop-loss and `&tp=20` for a take-profit.
+
+Stops are percent price moves from the entry, before leverage. After a stop, that side of the coin stays closed until the wallets close or flip. Fading a wallet loses when it wins. Tell the user both.
 
 ## Fetch data without MCP
 
@@ -70,6 +72,7 @@ hypertape-copy status --json
 ```
 
 - Use `--follow` for a wallet from the feed and `--leader` for any other.
+- `init` also takes `--direction fade`, `--stop-loss-pct 8` and `--take-profit-pct 20`. The bot must run for a stop to work.
 - Set limits in `~/.config/hypertape-copy/config.toml`. The defaults allow $500 of total exposure.
 - Success: `{"ok": true, "command": "...", "data": {...}}`. Failure: `{"ok": false, "command": "...", "error_code": "...", "message": "...", "next_step": "..."}`. Follow `next_step`.
 - Exit codes: 0 ok, 1 error, 2 bad usage or a missing `--confirm`.

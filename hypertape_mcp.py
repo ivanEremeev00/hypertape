@@ -15,7 +15,7 @@ import copyharbor
 from copyability import wallet_copyability
 from hl_snapshot import market_rows, position_rows, post_info
 
-SERVER_VERSION = "1.3.1"
+SERVER_VERSION = "1.4.0"
 SERVER_INFO = {"name": "hypertape-mcp", "version": SERVER_VERSION}
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 ADDRESS = {
@@ -254,9 +254,22 @@ def bounded(value, name: str, low: float, high: float) -> float:
     },
     max_leverage={"type": "number", "minimum": 1, "maximum": 5, "default": 3},
     mode={"type": "string", "enum": ["paper", "live"], "default": "paper"},
+    direction={
+        "type": "string", "enum": ["copy", "fade"], "default": "copy",
+        "description": "copy mirrors the wallets. fade takes the opposite side of every position.",
+    },
+    stop_loss_pct={
+        "type": ["number", "null"], "minimum": 1, "maximum": 95, "default": None,
+        "description": "Close a position after this % price move against its entry, before leverage. Null is off.",
+    },
+    take_profit_pct={
+        "type": ["number", "null"], "minimum": 1, "maximum": 500, "default": None,
+        "description": "Close a position after this % price move in its favor, before leverage. Null is off.",
+    },
 )
 def hyperliquid_build_copy_plan(
-    wallets: list[str] | None = None, budget_usd: float = 200.0, max_leverage: float = 3.0, mode: str = "paper"
+    wallets: list[str] | None = None, budget_usd: float = 200.0, max_leverage: float = 3.0, mode: str = "paper",
+    direction: str = "copy", stop_loss_pct: float | None = None, take_profit_pct: float | None = None,
 ) -> dict:
     """Plan how to copy 1 to 10 Hyperliquid wallets: who is eligible, risk limits, a launch link and CLI commands.
 
@@ -275,8 +288,15 @@ def hyperliquid_build_copy_plan(
     max_leverage = bounded(max_leverage, "max_leverage", 1, 5)
     if mode not in ("paper", "live"):
         raise InputError("mode must be paper or live.")
+    if direction not in ("copy", "fade"):
+        raise InputError("direction must be copy or fade.")
+    if stop_loss_pct is not None:
+        stop_loss_pct = bounded(stop_loss_pct, "stop_loss_pct", 1, 95)
+    if take_profit_pct is not None:
+        take_profit_pct = bounded(take_profit_pct, "take_profit_pct", 1, 500)
+    trade = copyharbor.trade_settings(direction, stop_loss_pct, take_profit_pct)
     addresses = list(dict.fromkeys(a.lower() for a in wallets))
-    return copyharbor.copy_plan(addresses, budget_usd, max_leverage, mode, fetch_info)
+    return copyharbor.copy_plan(addresses, budget_usd, max_leverage, mode, fetch_info, trade)
 
 
 def tool_error(message: str) -> dict:

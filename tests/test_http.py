@@ -6,10 +6,18 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from threading import Event, Lock, Thread
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from copyharbor import BusyError
-from hypertape_http import MAX_WEIGHT_ENV, MCPServer, RateLimiter, WeightBudget, request_weight
+from hypertape_http import (
+    MAX_WEIGHT_ENV,
+    InfoCache,
+    MCPServer,
+    RateLimiter,
+    WeightBudget,
+    answer_weight,
+    request_weight,
+)
 
 ADDRESS = "0x" + "a" * 40
 
@@ -47,7 +55,7 @@ class HTTPTests(unittest.TestCase):
     def test_health_and_discovery(self):
         status, _, info = self.request(method="GET", path="/healthz")
         self.assertEqual(status, 200)
-        self.assertEqual(info, {"status": "ok", "server": "hypertape-mcp", "version": "1.3.1", "tools": 8})
+        self.assertEqual(info, {"status": "ok", "server": "hypertape-mcp", "version": "1.4.0", "tools": 8})
         for method in ("GET", "DELETE"):
             status, headers, _ = self.request(method=method)
             self.assertEqual(status, 405)
@@ -112,7 +120,7 @@ class HTTPTests(unittest.TestCase):
         status, headers, reply = self.request(rpc("initialize", protocolVersion="2025-03-26"), path="/mcp/")
         self.assertEqual(status, 200)
         self.assertEqual(reply["result"]["protocolVersion"], "2025-03-26")
-        self.assertEqual(reply["result"]["serverInfo"]["version"], "1.3.1")
+        self.assertEqual(reply["result"]["serverInfo"]["version"], "1.4.0")
         session = {"Mcp-Session-Id": headers["Mcp-Session-Id"], "MCP-Protocol-Version": "2025-03-26"}
         status, headers, data = self.request({"jsonrpc": "2.0", "method": "notifications/initialized"}, **session)
         self.assertEqual((status, headers["Content-Length"], data), (202, "0", None))
@@ -181,7 +189,7 @@ class HTTPTests(unittest.TestCase):
         """Every client has its own IP address and ten new wallets, and all of them ask at once."""
         weights = {"userFills": 120, "userAbstraction": 20, "clearinghouseState": 2, "spotClearinghouseState": 2}
         fills = [{"time": i * 86_400_000, "coin": "BTC", "dir": "Open Long", "px": "1", "sz": "1", "closedPnl": "0"}
-                 for i in range(5)]
+                 for i in range(2000)]  # the largest answer, so no weight is released
         answers = {
             "userFills": fills, "userAbstraction": "unifiedAccount",
             "clearinghouseState": {"marginSummary": {"accountValue": "0"}, "assetPositions": []},
@@ -252,6 +260,42 @@ class HTTPTests(unittest.TestCase):
             with budget.spend(150):
                 pass
         self.assertEqual(budget.running, 0)
+
+    def test_unused_weight_is_released_after_the_answer(self):
+        cache = InfoCache(WeightBudget(150))
+        spent = lambda: cache.budget.running + sum(w for _, w in cache.budget.ended)
+
+        def fills(count):
+            def load(payload):
+                self.assertEqual(cache.budget.running, 120)  # the worst case, while nobody knows better
+                return [{}] * count
+            return load
+
+        with patch("hypertape_http.monotonic", return_value=0) as now:
+            cache.fetch({"type": "userFills", "user": "a"}, fills(21))
+            self.assertEqual(spent(), 22)
+            with self.assertRaises(BusyError):
+                cache.fetch({"type": "userFills", "user": "b"}, fills(0))
+                cache.fetch({"type": "userFills", "user": "c"}, fills(0))
+            self.assertEqual(spent(), 42)
+            now.return_value = 60
+            with self.assertRaises(OSError):
+                cache.fetch({"type": "userFills", "user": "d"}, Mock(side_effect=OSError))
+            self.assertEqual(spent(), 120)  # a failed request may have counted in full
+        for kind, answer, weight in (
+            ("userFills", [], 20), ("userFills", [{}] * 20, 21), ("userFills", [{}] * 2000, 120),
+            ("userFills", [{}] * 9000, 120), ("userFills", {"error": 1}, 120), ("userFillsByTime", [{}], 21),
+            ("allMids", [{}] * 100, 2), ("userAbstraction", "default", 20),
+        ):
+            self.assertEqual(answer_weight(kind, answer), weight, kind)
+
+    def test_a_burst_of_connections_fits_the_accept_queue(self):
+        self.assertEqual(MCPServer.request_queue_size, 128)
+        server = MCPServer(("127.0.0.1", 0))  # nobody accepts yet
+        self.addCleanup(server.server_close)
+        for _ in range(40):
+            client = socket.create_connection(server.server_address, timeout=2)
+            self.addCleanup(client.close)
 
     def test_request_weights(self):
         for kind, weight in (

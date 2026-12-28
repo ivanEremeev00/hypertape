@@ -23,13 +23,16 @@ ZERO = Decimal(0)
 DAY_MS = 86_400_000
 HOUR_MS = 3_600_000
 FUNDING_WINDOW_MS = 1_000  # funding is charged within this time after the full hour
-VERSION = 6
+VERSION = 7
 # Client order IDs start with "HTPC". The bot can recognize its own orders even without its database.
 CLOID_PREFIX = "0x48545043"
 # Fixed per OS user. It is not configurable, so another config cannot start with a clean loss history.
 DATA_DIR = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local" / "state" / "hypertape-copy"
 
-SCHEMA = """
+TRIGGERED_EXITS = """CREATE TABLE triggered_exits (
+  coin TEXT PRIMARY KEY, blocked_side TEXT NOT NULL, reason TEXT NOT NULL, trigger_pct TEXT NOT NULL,
+  triggered_ms INTEGER NOT NULL)"""
+SCHEMA = f"""{TRIGGERED_EXITS};
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE owned (coin TEXT PRIMARY KEY, szi TEXT NOT NULL, entry_px TEXT NOT NULL);
 CREATE TABLE account_positions (coin TEXT PRIMARY KEY, szi TEXT NOT NULL, entry_px TEXT NOT NULL);
@@ -132,6 +135,28 @@ class Intent:
     filled: Decimal = ZERO  # size booked from the fill history
 
 
+@dataclass(frozen=True)
+class TriggeredExit:
+    """A stop-loss or take-profit that closed a coin. That side stays closed while the leaders still hold it."""
+
+    coin: str
+    blocked_side: str  # long or short, the side of the bot's own position
+    reason: str  # stop_loss or take_profit
+    trigger_pct: Decimal
+    triggered_ms: int
+
+    @property
+    def sign(self) -> int:
+        return 1 if self.blocked_side == "long" else -1
+
+    def public(self) -> dict:
+        at = datetime.fromtimestamp(self.triggered_ms / 1000, timezone.utc)
+        return {
+            "coin": self.coin, "blocked_side": self.blocked_side, "reason": self.reason,
+            "trigger_pct": self.trigger_pct, "triggered_at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }  # fmt: skip
+
+
 def utc_day(now_ms: int) -> str:
     return datetime.fromtimestamp(now_ms / 1000, timezone.utc).strftime("%Y-%m-%d")
 
@@ -171,6 +196,9 @@ class State:
                 self.db.execute(f"PRAGMA user_version = {VERSION}")
                 self.put("state_id", secrets.token_hex(16))
                 self.put("identity", identity)
+            elif version == 6:  # 7 only added this table
+                self.db.execute(TRIGGERED_EXITS)
+                self.db.execute(f"PRAGMA user_version = {VERSION}")
             elif version != VERSION:
                 raise StateError(f"{path} was written by another version of the bot")
         if identity and self.get("identity") != identity:
@@ -456,8 +484,50 @@ class State:
     def set_factor(self, coin: str, factor: Decimal) -> None:
         self.db.execute("INSERT OR REPLACE INTO coin_factors VALUES (?, ?)", (coin, str(factor)))
 
-    def target(self, coin: str) -> Decimal:
+    def desired(self, coin: str) -> Decimal:
+        """What the leaders ask for, also while a stop keeps the coin closed."""
         return self.net(coin) * self.factor(coin)
+
+    def target(self, coin: str) -> Decimal:
+        """The size the bot should hold. Zero while a stop blocks the side that the leaders ask for."""
+        desired, latch = self.desired(coin), self.triggered_exit(coin)
+        return ZERO if latch and desired * latch.sign > 0 else desired
+
+    # Stop-loss and take-profit latches
+
+    def triggered_exits(self) -> dict[str, TriggeredExit]:
+        return {
+            r["coin"]: TriggeredExit(
+                r["coin"], r["blocked_side"], r["reason"], Decimal(r["trigger_pct"]), r["triggered_ms"]
+            )
+            for r in self.db.execute("SELECT * FROM triggered_exits ORDER BY coin")
+        }
+
+    def triggered_exit(self, coin: str) -> TriggeredExit | None:
+        return self.triggered_exits().get(coin)
+
+    def latch_exit(self, coin: str, side: str, reason: str, trigger_pct: Decimal) -> None:
+        """Block a side of a coin, before its close is sent. So a crash in between cannot open it again."""
+        with self.transaction():
+            self.db.execute(
+                "INSERT OR REPLACE INTO triggered_exits VALUES (?, ?, ?, ?, ?)",
+                (coin, side, reason, str(round(trigger_pct, 2)), self.clock_ms()),
+            )
+            # Nothing is waiting to be filled any more, so a change of equity must not shrink the target. It would
+            # look as if the leaders had left.
+            for row in self.leader_rows().values():
+                if row.coin == coin and row.additions:
+                    self.save_leader_row(replace(row, additions=()))
+
+    def clear_exit(self, coin: str) -> None:
+        self.db.execute("DELETE FROM triggered_exits WHERE coin = ?", (coin,))
+
+    def drop_exits(self) -> None:
+        """Clear every latch after the user changed the leaders. What they hold now is not entered late."""
+        with self.transaction():
+            for coin in self.triggered_exits():
+                self.shrink_target(coin, ZERO)
+                self.clear_exit(coin)
 
     def share_fills(self, coin: str) -> list[tuple[LeaderRow, Decimal, Decimal]]:
         """Divide the bot's position among the leaders behind it. Call this before any target changes.
@@ -504,7 +574,7 @@ class State:
     def shrink_target(self, coin: str, size: Decimal) -> None:
         """Lower the target to a size. Open growth goes first, then filled parts. Never raises or flips it."""
         with self.transaction():
-            shared, total = self.share_fills(coin), self.target(coin)
+            shared, total = self.share_fills(coin), self.desired(coin)
             if size * total <= 0:
                 for row, _, _ in shared:
                     self.save_leader_row(replace(row, target=ZERO, additions=()))
@@ -536,6 +606,7 @@ class State:
     def forget_targets(self) -> None:
         """Stop mirroring everything open now. Later leader changes count as new."""
         with self.transaction():
+            self.db.execute("DELETE FROM triggered_exits")
             for row in self.leader_rows().values():
                 self.save_leader_row(replace(row, target=ZERO, baseline=row.szi, changed_ms=0, additions=()))
 

@@ -1,6 +1,6 @@
 # Instructions for AI agents
 
-This repository holds the read-only Hyperliquid MCP server and `hypertape-copy`, the open-source engine of [CopyHarbor](https://copy.tgharbor.fyi).
+This repository holds the read-only Hyperliquid MCP server and `hypertape-copy`, the open-source engine of [CopyHarbor](https://copy.tgharbor.fyi). Current version: 1.4.0.
 
 ## Helping a user copy Hyperliquid wallets
 
@@ -8,7 +8,7 @@ Read [skills/copyharbor/SKILL.md](skills/copyharbor/SKILL.md). In short:
 
 1. Use the MCP server at `https://copy.tgharbor.fyi/mcp` (Streamable HTTP, no login).
 2. Call `hyperliquid_top_wallets` or `hyperliquid_wallet_copyability`, then `hyperliquid_build_copy_plan`.
-3. Give the user `hosted_launch_url`, or `https://copy.tgharbor.fyi/app/?wallets=<addr1>,<addr2>&mode=paper`.
+3. Give the user `hosted_launch_url`, or `https://copy.tgharbor.fyi/app/?wallets=<addr1>,<addr2>&mode=paper`. Optional: `&direction=fade` (the opposite side), `&sl=8` and `&tp=20` (stop-loss and take-profit in % price move).
 4. For the self-hosted bot, start with `hypertape-copy schema` and add `--json` to every command.
 
 **Never ask for, read or store the private key or seed phrase of a main wallet.** Live copying uses a trade-only agent key. Start in paper mode. Going live, raising a limit, `resume` and `flatten --confirm` need a clear yes from the user.
@@ -31,6 +31,7 @@ python3 scripts/verify_supply_chain.py
 node docs/test_connect.cjs
 ```
 
+- A release bumps the version in `pyproject.toml`, `server.json`, `hypertape_mcp.py`, `uv.lock`, `README.md`, this file and `skills/copyharbor/SKILL.md`.
 - Every order goes through `risk.py`. Changes to execution, sizing, journal, state or signing need a human review.
 - The bot may contact only the hosts in `scripts/verify_supply_chain.py`. Do not widen that list to make a check pass.
 - MCP result fields are a public interface. Add fields, do not rename or remove them.

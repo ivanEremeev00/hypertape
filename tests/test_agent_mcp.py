@@ -16,8 +16,8 @@ import copyharbor
 import hypertape_http
 import hypertape_mcp as mcp
 from hypertape_copy import constants
-from hypertape_copy.cli import parser
-from hypertape_copy.config import parse_config, render_config
+from hypertape_copy.cli import main, parser
+from hypertape_copy.config import load_config, parse_config, render_config
 from hypertape_copy.engine import MIN_LEADER_EQUITY
 
 SITE = "https://copy.tgharbor.fyi"
@@ -362,7 +362,10 @@ def test_limits_follow_the_budget(chain, feed, budget, order, coin, total, loss)
     ({"budget_usd": 19.99}, "budget_usd"), ({"budget_usd": 100_001}, "budget_usd"), ({"budget_usd": "200"}, "budget_usd"),
     ({"budget_usd": True}, "budget_usd"), ({"budget_usd": float("nan")}, "budget_usd"), ({"budget_usd": 10**400}, "budget_usd"),
     ({"max_leverage": 0.5}, "max_leverage"), ({"max_leverage": 5.1}, "max_leverage"), ({"max_leverage": None}, "max_leverage"),
-    ({"mode": "LIVE"}, "mode"), ({"mode": []}, "mode"), ({"private_key": "x"}, "Unexpected argument"),
+    ({"direction": "inverse"}, "direction"), ({"direction": None}, "direction"), ({"direction": []}, "direction"),
+    ({"stop_loss_pct": 0.99}, "stop_loss_pct"), ({"stop_loss_pct": 95.1}, "stop_loss_pct"), ({"stop_loss_pct": True}, "stop_loss_pct"),
+    ({"stop_loss_pct": "8"}, "stop_loss_pct"), ({"take_profit_pct": 0}, "take_profit_pct"), ({"take_profit_pct": 501}, "take_profit_pct"),
+    ({"take_profit_pct": float("nan")}, "take_profit_pct"), ({"mode": "LIVE"}, "mode"), ({"mode": []}, "mode"), ({"private_key": "x"}, "Unexpected argument"),
 ])  # fmt: skip
 def test_bad_plan_input_never_reaches_the_network(chain, feed, arguments, word):
     assert word in error("build_copy_plan", **arguments) and chain.calls == []
@@ -384,6 +387,40 @@ def test_plan_commands_are_real(chain, feed, tmp_path, mode):
     for name, value in data["recommended_limits"].items():
         assert float(getattr(parsed.limits, name)) == value
     assert parsed.mode == "dry-run" and parsed.dry_run_equity_usd == (333 if mode == "paper" else 1000)
+
+
+def test_plan_carries_direction_and_stops(chain, feed, tmp_path):
+    data = plan(SWING, INTRADAY, SCALP, direction="fade", stop_loss_pct=8, take_profit_pct=20.5)
+    assert (data["direction"], data["stop_loss_pct"], data["take_profit_pct"]) == ("fade", 8, 20.5)
+    tail = "&direction=fade&sl=8&tp=20.5"
+    assert data["hosted_launch_url"] == f"{SITE}/app/?wallets={SWING},{INTRADAY}&mode=paper{tail}"
+    for wallet in data["eligible_wallets"] + data["excluded_wallets"]:
+        links, address = wallet["copyharbor_actions"], wallet["address"]
+        assert links["copy_launch_url"] == f"{SITE}/app/?wallets={address}{tail}"
+        assert links["paper_launch_url"] == f"{SITE}/app/?wallets={address}&mode=paper{tail}"
+    assert any("Fade" in note for note in data["notes"]) and any("Stop-loss" in note for note in data["notes"])
+    (init,) = [line for line in data["self_hosted_cli_commands"] if line.startswith("hypertape-copy init")]
+    config = tmp_path / "config.toml"
+    assert main([*shlex.split(init)[1:], "--config", str(config)]) == 0
+    saved = load_config(config)
+    assert (saved.direction, float(saved.stop_loss_pct), float(saved.take_profit_pct)) == ("fade", 8, 20.5)
+
+
+def test_plan_without_the_new_settings_is_unchanged(chain, feed):
+    data = plan(SWING, direction="copy", stop_loss_pct=None, take_profit_pct=None)
+    assert data == plan(SWING)
+    assert (data["direction"], data["stop_loss_pct"], data["take_profit_pct"]) == ("copy", None, None)
+    assert not re.search(r"direction|[?&][st][lp]=|--stop|--take|Fade|Stop-loss", json.dumps(
+        [data["hosted_launch_url"], data["eligible_wallets"], data["self_hosted_cli_commands"], data["notes"]]
+    ).replace("mode, direction and stops", ""))  # fmt: skip
+
+
+@pytest.mark.parametrize("name, value, shown", [
+    ("stop_loss_pct", 1, "sl=1"), ("stop_loss_pct", 95, "sl=95"), ("stop_loss_pct", 8.129, "sl=8.13"),
+    ("take_profit_pct", 1.0, "tp=1"), ("take_profit_pct", 500, "tp=500"), ("take_profit_pct", 499.99, "tp=499.99"),
+])  # fmt: skip
+def test_stops_in_links(chain, feed, name, value, shown):
+    assert plan(SWING, **{name: value})["hosted_launch_url"].endswith(f"&mode=paper&{shown}")
 
 
 def test_constants_match_the_bot():

@@ -17,11 +17,13 @@ from . import __version__, state
 from .api import CRITICAL, ApiError, InfoClient, http_json, to_decimal
 from .config import (
     DEFAULT_CONFIG,
+    DIRECTIONS,
     Config,
     ConfigError,
     load_config,
     parse_address,
     parse_config,
+    parse_stop,
     permissions_warning,
     read_config,
     render_config,
@@ -70,10 +72,29 @@ def say(text: object = "") -> None:
     print(redact(text), flush=True)
 
 
+def trade_settings(config: Config) -> dict:
+    return {
+        "direction": config.direction, "stop_loss_pct": config.stop_loss_pct,
+        "take_profit_pct": config.take_profit_pct,
+    }  # fmt: skip
+
+
+def describe_trading(config: Config) -> str:
+    side = "copy, the same side as the wallets" if config.direction == "copy" else "FADE, the opposite side"
+    stops = [
+        f"{name} {'off' if value is None else f'{sign}{value:f}% price move'}"
+        for name, sign, value in (
+            ("stop-loss", "-", config.stop_loss_pct), ("take-profit", "+", config.take_profit_pct),
+        )
+    ]  # fmt: skip
+    return f"Direction: {side}. Per position: {', '.join(stops)}"
+
+
 def banner(config: Config, live: bool) -> None:
     say(
         f"HyperTape Copy {__version__} | {'LIVE TRADING' if live else 'DRY-RUN, no orders are sent'} | {config.network}"
     )
+    say(describe_trading(config))
     say(disclosure(config))
     if not live:
         say("Dry-run PnL includes this fee and Hyperliquid's taker fee.")
@@ -179,7 +200,12 @@ def cmd_init(args) -> int:
         account = parse_address(args.account, "--account") if args.account else None
         leaders = tuple(parse_address(item, "--leader") for item in args.leader)
         followed = tuple(parse_address(item, "--follow") for item in args.follow)
-        text = render_config(agent, account, leaders, followed, "testnet" if args.testnet else "mainnet")
+        stops = [
+            None if value is None else parse_stop(value, name, "--" + name.replace("_", "-"))
+            for name, value in (("stop_loss_pct", args.stop_loss_pct), ("take_profit_pct", args.take_profit_pct))
+        ]
+        network = "testnet" if args.testnet else "mainnet"
+        text = render_config(agent, account, leaders, followed, network, args.direction, *stops)
         key_file = args.config.parent / "agent.key"
         for path in (args.config, key_file):
             if path.exists():
@@ -193,7 +219,7 @@ def cmd_init(args) -> int:
     REPORT.add(
         config=str(args.config), mode=config.mode, network=config.network, account_address=config.account_address,
         agent_address=agent, agent_key_file=str(config.agent_key_file), connect_url=config.connect_url(agent),
-        wallets=config.all_leaders,
+        wallets=config.all_leaders, **trade_settings(config),
     )  # fmt: skip
     say(f"Agent address: {agent}")
     say("The agent can trade for your account. It cannot withdraw. Your main wallet key is never needed.")
@@ -215,7 +241,10 @@ def cmd_run(args) -> int:
     if args.live and config.mode != "live":
         raise LiveRefused('Live trading needs both --live and mode = "live" in the config. The config says dry-run')
     live = args.live and config.mode == "live"
-    REPORT.add(mode="live" if live else "dry-run", network=config.network, wallets=config.all_leaders)
+    REPORT.add(
+        mode="live" if live else "dry-run", network=config.network, wallets=config.all_leaders,
+        **trade_settings(config),
+    )  # fmt: skip
     banner(config, live)
     if config.mode == "live" and not live:
         say('The config says mode = "live", but --live is missing. Running in dry-run.')
@@ -304,6 +333,7 @@ def trading_state(db: State) -> dict:
         "positions": [
             {"coin": coin, "size": item.szi, "entry_px": item.entry_px} for coin, item in db.owned().items()
         ],
+        "triggered_exits": [item.public() for item in db.triggered_exits().values()],
         "unresolved_orders": list(db.pending()),
         "kill_switch": kill_file().exists(),
     }
@@ -326,9 +356,11 @@ def cmd_status(args) -> int:
         mode=config.mode, network=config.network, account_address=config.account_address, wallets=config.all_leaders,
         builder_fee_per_fill=FEE, builder_address=BUILDER_ADDRESS, kill_switch=kill_file().exists(),
         limits={item.name: getattr(limits, item.name) for item in fields(limits)}, has_trading_state=False,
+        **trade_settings(config), triggered_exits=[],
     )  # fmt: skip
     say(f"Mode: {config.mode} on {config.network}")
     say(f"Account: {config.account_address or 'not set'}")
+    say(describe_trading(config))
     say(f"Builder fee: {FEE} per fill, on top of Hyperliquid's fee, to {BUILDER_ADDRESS}")
     say(
         f"Limits: {limits.max_order_usd} USD/order, {limits.max_coin_usd} USD/coin, {limits.max_total_usd} USD total, "
@@ -352,6 +384,12 @@ def cmd_status(args) -> int:
         say("Bot-owned positions:" if owned else "Bot-owned positions: none")
         for coin, item in owned.items():
             say(f"  {coin}: {item.szi} @ {item.entry_px:.6g}")
+        for item in db.triggered_exits().values():
+            name = "stop-loss" if item.reason == "stop_loss" else "take-profit"
+            say(
+                f"  {item.coin}: {name} at {item.trigger_pct:+}% price move, {_time(item.triggered_ms)}. "
+                f"No new {item.blocked_side} until the wallets close or flip"
+            )
         for coin in db.pending():
             say(f"  {coin}: one order is unresolved")
         db.close()
@@ -623,6 +661,16 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--account", help="public address of your trading account")
     init.add_argument("--leader", action="append", default=[], help="wallet to copy, any address (repeatable)")
     init.add_argument("--follow", action="append", default=[], help="wallet from the HyperTape feed (repeatable)")
+    init.add_argument(
+        "--direction", choices=DIRECTIONS, default="copy", help="copy mirrors the wallets, fade takes the opposite side"
+    )
+    init.add_argument(
+        "--stop-loss-pct", metavar="PCT", help="close a position after this %% price move against it, 1 to 95. Default: off"
+    )
+    init.add_argument(
+        "--take-profit-pct", metavar="PCT", help="close a position after this %% price move in its favor, 1 to 500. "
+        "Default: off",
+    )  # fmt: skip
     init.add_argument("--testnet", action="store_true")
     init.add_argument("--rotate-agent", action="store_true", help="replace only the agent key in an existing config")
     run = command("run", cmd_run, "Run the copy engine")

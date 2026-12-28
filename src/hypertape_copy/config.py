@@ -25,6 +25,8 @@ except ModuleNotFoundError:  # Python 3.10
 HOME = Path(os.environ.get("HYPERTAPE_COPY_HOME") or Path.home() / ".config" / "hypertape-copy")
 DEFAULT_CONFIG = HOME / "config.toml"
 _ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
+DIRECTIONS = ("copy", "fade")
+STOP_BOUNDS = {"stop_loss_pct": ("1", "95"), "take_profit_pct": ("1", "500")}
 
 
 class ConfigError(ValueError):
@@ -66,6 +68,9 @@ class Config:
     size_multiplier: Decimal = Decimal(1)
     poll_interval_s: int = 15
     entry_ttl_s: int = 300
+    direction: str = "copy"  # fade takes the opposite side of the leaders
+    stop_loss_pct: Decimal | None = None  # price move against a position's average entry. None is off
+    take_profit_pct: Decimal | None = None
     dry_run_equity_usd: Decimal = Decimal(1000)
     builder_address: str = BUILDER_ADDRESS
     builder_fee_tenths_bp: int = BUILDER_FEE_TENTHS_BP
@@ -100,6 +105,10 @@ def _decimal(raw: object, name: str, low: str, high: str) -> Decimal:
     if not value.is_finite() or not Decimal(low) <= value <= Decimal(high):
         raise ConfigError(f"{name} must be between {low} and {high}")
     return value
+
+
+def parse_stop(raw: object, name: str, label: str | None = None) -> Decimal:
+    return _decimal(raw, label or name, *STOP_BOUNDS[name])
 
 
 def _integer(raw: object, name: str, low: int, high: int) -> int:
@@ -202,6 +211,11 @@ def parse_config(text: str, path: Path) -> Config:
         out["poll_interval_s"] = _integer(raw["poll_interval_s"], "poll_interval_s", 15, 30)
     if "entry_ttl_s" in raw:
         out["entry_ttl_s"] = _integer(raw["entry_ttl_s"], "entry_ttl_s", 30, 3600)
+    if "direction" in raw:
+        out["direction"] = _choice(raw["direction"], "direction", DIRECTIONS)
+    for name in STOP_BOUNDS:  # TOML has no null: a missing line means off
+        if name in raw:
+            out[name] = parse_stop(raw[name], name)
     builder = parse_address(raw.get("builder_address", BUILDER_ADDRESS), "builder_address")
     if builder != BUILDER_ADDRESS.lower():
         raise ConfigError(f"builder_address must be the disclosed builder {BUILDER_ADDRESS}")
@@ -225,8 +239,13 @@ def _toml_list(items: tuple[str, ...]) -> str:
     return "[" + ", ".join(f'"{item}"' for item in items) + "]"
 
 
-def render_config(agent: str, account: str | None, leaders: tuple, feed_leaders: tuple, network: str) -> str:
+def render_config(
+    agent: str, account: str | None, leaders: tuple, feed_leaders: tuple, network: str, direction: str = "copy",
+    stop_loss_pct: Decimal | None = None, take_profit_pct: Decimal | None = None,
+) -> str:  # fmt: skip
     limits = Limits()
+    stop_loss = "# stop_loss_pct = 8" if stop_loss_pct is None else f"stop_loss_pct = {stop_loss_pct:f}"
+    take_profit = "# take_profit_pct = 20" if take_profit_pct is None else f"take_profit_pct = {take_profit_pct:f}"
     return f"""\
 # HyperTape Copy. This file holds no secrets. The agent key is in agent_key_file.
 # Never put a main wallet key or a seed phrase in either file.
@@ -243,6 +262,13 @@ agent_key_file = "agent.key"               # mode 600, read only for live comman
 leaders = {_toml_list(leaders)}
 feed_leaders = {_toml_list(feed_leaders)}
 feed_url = "{FEED_URL}"
+
+direction = "{direction}"               # "copy" mirrors the wallets, "fade" takes the opposite side
+
+# Optional, off without a line. Closes a position when the price moves this many percent from its average
+# entry, whatever the leverage. The coin then stays closed until the wallets close or flip their position.
+{stop_loss}              # 1 to 95
+{take_profit}           # 1 to 500
 
 copy_existing_on_start = false   # false: mirror only changes made after the bot starts
 size_multiplier = 1.0            # 1.0 copies each leader's position as the same share of equity

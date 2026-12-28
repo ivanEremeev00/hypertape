@@ -16,6 +16,7 @@ except ModuleNotFoundError:  # Python 3.10
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
 SITE = "https://hypertape.tgharbor.fyi"
+APP = "https://copy.tgharbor.fyi"
 REGISTRY_ID = "io.github.ivanEremeev00/hypertape"
 
 
@@ -28,11 +29,11 @@ class ReleaseTests(unittest.TestCase):
         for key in ("description", "title"):
             self.assertIsInstance(manifest[key], str)
             self.assertTrue(1 <= len(manifest[key]) <= 100, key)
-        self.assertEqual(manifest["websiteUrl"], SITE)
+        self.assertEqual(manifest["websiteUrl"], APP)
         self.assertEqual(manifest["repository"], {
             "url": "https://github.com/ivanEremeev00/hypertape", "source": "github",
         })
-        self.assertEqual(manifest["remotes"], [{"type": "streamable-http", "url": SITE + "/mcp"}])
+        self.assertEqual(manifest["remotes"], [{"type": "streamable-http", "url": APP + "/mcp"}])
 
     def test_every_version_matches(self):
         """The registry rejects a version it already has, so a release must bump all of these together."""
@@ -44,6 +45,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual([p["version"] for p in packages if p["name"] == "hypertape-mcp"], [version])
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"(?:HyperTape MCP v|hypertape-mcp:)(\d[\d.]*\d)", readme)), {version})
+        for name in ("AGENTS.md", "skills/copyharbor/SKILL.md"):
+            self.assertEqual(set(re.findall(r"\b\d+\.\d+\.\d+\b", (ROOT / name).read_text(encoding="utf-8"))), {version})
 
     def test_publish_workflow_checks_the_tag_first(self):
         """Matching files are not enough: v1.3.0 was tagged while all of them still said 1.2.1."""

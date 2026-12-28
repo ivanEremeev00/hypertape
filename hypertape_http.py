@@ -26,8 +26,9 @@ ORIGIN = re.compile(
     re.IGNORECASE,
 )
 
-# Hyperliquid allows 1,200 weight a minute per IP address. Our other services on the same address need up
-# to 810, so this server keeps to 150 unless the environment says otherwise.
+# Hyperliquid allows 1,200 weight a minute per IP address. Our services on that address share it: up to 950 for
+# the hosted bot (900 and 50 more for exits), 100 for the wallet cards, and 150 here unless the environment says
+# otherwise.
 MAX_WEIGHT = 150
 MAX_WEIGHT_ENV = "HYPERTAPE_MCP_MAX_WEIGHT_PER_MIN"
 # https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits
@@ -43,6 +44,13 @@ def request_weight(kind):
     return 120 if kind in FILLS else 60 if kind == "userRole" else 20
 
 
+def answer_weight(kind, answer):
+    """What a request weighed, once its answer is known."""
+    if kind in FILLS and isinstance(answer, list):
+        return min(request_weight(kind), 20 + ceil(len(answer) / 20))
+    return request_weight(kind)
+
+
 def max_weight():
     text = os.environ.get(MAX_WEIGHT_ENV, str(MAX_WEIGHT))
     if not re.fullmatch(r"[0-9]{1,4}", text) or not 1 <= int(text) <= 1200:
@@ -53,8 +61,9 @@ def max_weight():
 class WeightBudget:
     """Caps the weight of all requests to Hyperliquid in any minute, whoever asks.
 
-    The weight is reserved before a request is sent and stays reserved until a minute after it ended,
-    because it is unknown when in between Hyperliquid counted it.
+    The most a request can weigh is reserved before it is sent. What it really weighed stays reserved until a
+    minute after it ended, because it is unknown when in between Hyperliquid counted it. A failed request keeps
+    its full weight.
     """
 
     def __init__(self, limit=None, window=60):
@@ -77,12 +86,18 @@ class WeightBudget:
                     f"Try again in {self.wait_for(excess, now)} seconds."
                 )
             self.running += weight
+        used = weight
+
+        def settle(actual):
+            nonlocal used
+            used = min(weight, actual)
+
         try:
-            yield
+            yield settle
         finally:
             with self.lock:
                 self.running -= weight
-                self.ended.append((monotonic(), weight))
+                self.ended.append((monotonic(), used))
 
     def wait_for(self, excess, now):
         """Seconds until enough finished requests leave the window, or a full window if they are not enough."""
@@ -119,8 +134,9 @@ class InfoCache:
         if future is not None:
             return future.result(timeout=12)
         try:
-            with self.budget.spend(request_weight(payload["type"])):
+            with self.budget.spend(request_weight(payload["type"])) as settle:
                 result = load(payload)
+                settle(answer_weight(payload["type"], result))
             with self.lock:
                 self.entries[key] = (monotonic() + 15, result)
                 if len(self.entries) > 64:
@@ -166,6 +182,7 @@ class RateLimiter:
 
 
 class MCPServer(ThreadingHTTPServer):
+    request_queue_size = 128  # Python's 5 resets connections when many clients arrive at once.
     daemon_threads = False  # Let bounded in-flight requests finish at shutdown.
 
     def __init__(self, address):

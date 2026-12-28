@@ -23,10 +23,16 @@ SETTINGS = {
     "size_multiplier": ("number", "0.001", "100", "1 copies each position as the same share of equity"),
     "poll_interval_s": ("integer", "15", "30", "Seconds between passes"),
     "entry_ttl_s": ("integer", "30", "3600", "Seconds before an unfilled entry is given up"),
+    "direction": ("copy | fade", None, None, "copy mirrors the wallets. fade takes the opposite side of each position"),
+    "stop_loss_pct": (
+        "number", "1", "95",
+        "Closes a position after this % price move against its average entry, before leverage. Off when absent",
+    ),
+    "take_profit_pct": ("number", "1", "500", "The same for a % price move in favor of the position. Off when absent"),
     "dry_run_equity_usd": ("number", "10", "100000000", "Simulated account size in dry-run"),
     "builder_address": ("address", None, None, "Fixed. Any other value is refused"),
     "builder_fee_tenths_bp": ("integer", "30", "30", "Fixed. 30 is 0.03% per fill"),
-}
+}  # fmt: skip
 LIMITS = {
     "max_order_usd": ("number", "1", "100000000", "Per opening order"),
     "max_coin_usd": ("number", "1", "100000000", "Bot exposure per coin"),
@@ -56,6 +62,7 @@ SAFETY = [
     "The agent key can trade and lose money. It cannot withdraw or transfer. Never print the key file.",
     'Dry-run is the default. Live trading needs mode = "live" in the config and the --live flag.',
     "The user approves the agent and the builder fee in their own wallet. No command can do that for them.",
+    "After a stop-loss or take-profit, that side of the coin stays closed until the wallets close or flip.",
     "Every order passes the limits. Ask the user before raising a limit, going live, resuming or flattening.",
     "Stopping the bot, also with kill, leaves positions open and unmanaged.",
     "--json never skips a check or a confirmation. There are no interactive prompts.",
@@ -69,6 +76,7 @@ def _flag(action: argparse.Action) -> dict:
         "flags": list(action.option_strings), "type": kind, "required": action.required,
         "repeatable": isinstance(action.default, list), "help": action.help,
         "default": str(default) if isinstance(default, Path) else default,
+        **({"choices": list(action.choices)} if action.choices else {}),
     }  # fmt: skip
 
 

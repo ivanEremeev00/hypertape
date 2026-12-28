@@ -111,6 +111,40 @@ def test_init_reports_the_files_but_never_the_key(tmp_path, run):
     assert (code, data["error_code"]) == (1, "CONFIG_ERROR") and "Nothing was changed" in data["message"]
 
 
+def test_init_and_status_carry_direction_and_stops(tmp_path, world, run):
+    path, plain = tmp_path / "a" / "config.toml", tmp_path / "b" / "config.toml"
+    flags = ("--direction", "fade", "--stop-loss-pct", "7.5", "--take-profit-pct", "20", "--leader", LEADER)
+    want = {"direction": "fade", "stop_loss_pct": 7.5, "take_profit_pct": 20}
+    data = run("init", *flags, "--config", path, "--json")[1]["data"]
+    assert {name: data[name] for name in want} == want
+    data = run("run", "--once", "--config", path, "--json")[1]["data"]
+    assert {name: data[name] for name in want} == want and data["triggered_exits"] == []
+    db = cli.open_state(load_config(path), False)
+    db.latch_exit("BTC", "short", "stop_loss", D("-8.137"))
+    db.close()
+    data = run("status", "--config", path, "--json")[1]["data"]
+    assert {name: data[name] for name in want} == want
+    (latch,) = data["triggered_exits"]
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", latch.pop("triggered_at"))
+    assert latch == {"coin": "BTC", "blocked_side": "short", "reason": "stop_loss", "trigger_pct": -8.14}
+    assert any("FADE" in text and "-7.5%" in text for text in data["messages"])
+
+    data = run("init", "--config", plain, "--json")[1]["data"]
+    assert (data["direction"], data["stop_loss_pct"], data["take_profit_pct"]) == ("copy", None, None)
+    assert load_config(plain).stop_loss_pct is None
+
+
+@pytest.mark.parametrize("flags, code", [
+    (("--direction", "up"), "USAGE_ERROR"), (("--stop-loss-pct", "0.5"), "CONFIG_ERROR"),
+    (("--stop-loss-pct", "nan"), "CONFIG_ERROR"), (("--take-profit-pct", "501"), "CONFIG_ERROR"),
+    (("--take-profit-pct", "off"), "CONFIG_ERROR"),
+])  # fmt: skip
+def test_bad_direction_or_stop_creates_nothing(tmp_path, run, flags, code):
+    data = run("init", *flags, "--config", tmp_path / "new" / "config.toml", "--json")[1]
+    assert data["error_code"] == code and flags[1] not in data["message"].split("between")[0]
+    assert not (tmp_path / "new").exists()
+
+
 def test_status_and_dry_run(world, config, run):
     path = config()
     data = run("status", "--json", "--config", path)[1]["data"]
@@ -263,6 +297,10 @@ def test_schema_describes_every_command_and_flag(run):
         shown = set(re.findall(r"--[a-z][a-z-]+", run(name, "--help", "--json")[1]["data"]["text"]))
         assert flags <= shown, name
     flags = {f["flags"][0]: f for f in result["commands"]["init"]["flags"]}
+    assert flags["--direction"]["choices"] == ["copy", "fade"] and flags["--stop-loss-pct"]["default"] is None
+    settings = result["config"]["settings"]
+    assert settings["direction"]["default"] == "copy" and settings["stop_loss_pct"]["default"] is None
+    assert (settings["take_profit_pct"]["minimum"], settings["take_profit_pct"]["maximum"]) == (1, 500)
     assert flags["--leader"]["repeatable"] is True and flags["--testnet"]["type"] == "flag"
     assert result["commands"]["run"]["ask_user_first"] and "--live" in result["commands"]["run"]["sends_orders"]
     assert result["fee"]["builder_address"] == BUILDER_ADDRESS and result["fee"]["builder_fee_per_live_fill"] == "0.03%"

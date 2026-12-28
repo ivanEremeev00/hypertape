@@ -37,6 +37,26 @@ class View:
     frozen: frozenset[str] = frozenset()  # coins whose history does not add up yet
 
 
+def price_move_pct(size: Decimal, entry_px: Decimal, mark_px: Decimal | None) -> Decimal | None:
+    """Price move in a position's favor since its average entry, in percent, before leverage. None if unknown."""
+    if mark_px is None or not all(value.is_finite() for value in (size, entry_px, mark_px)):
+        return None
+    if not size or entry_px <= 0 or mark_px <= 0:
+        return None
+    return (mark_px - entry_px) * (100 if size > 0 else -100) / entry_px
+
+
+def stop_reason(move_pct: Decimal | None, stop_loss: Decimal | None, take_profit: Decimal | None) -> str | None:
+    """Which stop a price move reached. The stop-loss goes first."""
+    if move_pct is None:
+        return None
+    if stop_loss is not None and move_pct <= -stop_loss:
+        return "stop_loss"
+    if take_profit is not None and move_pct >= take_profit:
+        return "take_profit"
+    return None
+
+
 class RiskGate:
     def __init__(self, limits: Limits, state: State):
         self.limits = limits
@@ -139,6 +159,8 @@ class RiskGate:
 
         reserve = min(2, limits.max_orders_per_min - 1)  # leave room for exits
         require(recent < limits.max_orders_per_min - reserve, "the remaining order rate is reserved for exits")
+        latch = state.triggered_exit(order.coin)
+        require(latch is None or latch.sign != direction, "a stop closed this side, and the leaders still hold it")
         halt = state.halt_reason()
         require(halt is None, f"trading is halted ({halt})")
         require(not pending, "another order is unresolved")

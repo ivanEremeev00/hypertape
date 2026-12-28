@@ -8,6 +8,7 @@ Every order is planned twice: once from the data of this pass, and again from a 
 prices, account and fill history made just before it is sent.
 """
 
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -21,7 +22,7 @@ from .execution import Executor, Outcome
 from .feed import Feed
 from .journal import HOUR_MS, Journal
 from .preflight import Approval, LiveRefused, expiry_warning
-from .risk import Order, RiskGate, RiskRejected, View
+from .risk import Order, RiskGate, RiskRejected, View, price_move_pct, stop_reason
 from .state import ZERO, LeaderRow, State, kill_file
 
 log = logging.getLogger("hypertape_copy")
@@ -156,12 +157,17 @@ class Engine:
         self._unsay("hold")
         if self.executor.signing_problem():
             return  # nothing can be signed. Leader changes stay unread, so a new agent can catch up on exits
+        self._adopt_settings()
+        stopped = self._run_stops()  # first: they need no leader data
         self._follow_leaders()
+        self._clear_exits()
         for coin in self.state.owned():
-            self._guarded(self._exit, coin)
+            if coin not in stopped:
+                self._guarded(self._exit, coin)
         for coin in sorted({row.coin for row in self.state.leader_rows().values() if row.target}):
             self._guarded(self._enter, coin)
         self._settle_targets()
+        self._clear_exits()
 
     def _guarded(self, step: Callable[[str], None], coin: str) -> None:
         """Trouble with one coin must not stop the others."""
@@ -304,13 +310,73 @@ class Engine:
         if now - read_ms > READ_MS or now > self._view.valid_until_ms or not full or (entry and not verified):
             self._refresh(full=True, verify=entry, entry=entry)
             now = self.state.clock_ms()
-        for row in self.state.contributors(coin):
+        for row in self.state.contributors(coin) if not self._stopped(coin) else ():
             if row.leader in self.config.all_leaders:
                 until = self._leader_ms.get(row.leader, 0) + STALE_MS
                 if now > until:
                     raise ApiError(f"the data of {row.leader} is too old by now")
                 self._view = replace(self._view, valid_until_ms=min(self._view.valid_until_ms, until))
         return coin not in self._view.frozen and coin not in self.state.pending()
+
+    # Direction, stop-loss and take-profit
+
+    def _adopt_settings(self) -> None:
+        """Notice a new direction or other leaders since the last pass, also across a restart."""
+        state, config = self.state, self.config
+        before, leaders = state.get("direction", "copy"), sorted(config.all_leaders)
+        known = state.get("leaders")
+        if before == config.direction and known == json.dumps(leaders):
+            return
+        with state.transaction():
+            if before != config.direction:
+                state.forget_targets()  # targets of the old direction are void, so its positions close
+                if state.owned() or state.pending():
+                    log.warning(
+                        "ALERT: the direction changed from %s to %s. Copied positions are closed, and only new leader "
+                        "changes are traded", before, config.direction,
+                    )  # fmt: skip
+            elif known is not None:
+                # A leader that no longer stands behind anything can go without touching the latches.
+                behind = {row.leader for row in state.leader_rows().values() if row.target or row.changed_ms}
+                old = set(json.loads(known))
+                if set(leaders) - old or (old - set(leaders)) & behind:
+                    state.drop_exits()
+            state.put("direction", config.direction)
+            state.put("leaders", json.dumps(leaders))
+
+    def _run_stops(self) -> set[str]:
+        """Close what reached its stop-loss or take-profit. Return the coins that were tried."""
+        config, state = self.config, self.state
+        for coin, item in state.owned().items():
+            if self._stopped(coin) or coin in self._view.frozen:
+                continue  # already closing, or its entry price is not certain
+            move = price_move_pct(item.szi, item.entry_px, self._view.mids.get(coin))
+            reason = stop_reason(move, config.stop_loss_pct, config.take_profit_pct)
+            if reason:
+                side = "long" if item.szi > 0 else "short"
+                state.latch_exit(coin, side, reason, move)
+                log.warning(
+                    "ALERT: %s %+.1f%% hit on %s. Closing the bot's %s. It opens no new %s there until the leaders "
+                    "close or flip", "Stop-Loss" if reason == "stop_loss" else "Take-Profit", move, coin, side, side,
+                )  # fmt: skip
+        stopped = {coin for coin in state.owned() if self._stopped(coin)}
+        for coin in sorted(stopped):
+            with self.info.priority(CRITICAL):
+                self._guarded(self._exit, coin)
+        return stopped
+
+    def _stopped(self, coin: str) -> bool:
+        """Whether a stop is still closing the bot's position. That does not depend on any leader."""
+        latch = self.state.triggered_exit(coin)
+        return latch is not None and self.state.owned_size(coin) * latch.sign > 0
+
+    def _clear_exits(self) -> None:
+        """Lift a latch once the leaders are flat or on the other side. Unread leaders keep their last target."""
+        for coin, latch in self.state.triggered_exits().items():
+            desired = self.state.desired(coin) * latch.sign
+            if desired < 0 or (not desired and not self._stopped(coin)):
+                self.state.clear_exit(coin)
+                log.info("The leaders left their %s in %s. New entries are possible again", latch.blocked_side, coin)
 
     # Leaders to targets
 
@@ -418,6 +484,7 @@ class Engine:
         for leader, account, allow, now in reads:
             share = self.config.size_multiplier / len(self.config.all_leaders)
             scale = max(self._own.equity_low, ZERO) * share / account.equity_high
+            scale = -scale if self.config.direction == "fade" else scale
             for coin in sorted({coin for who, coin in rows if who == leader} | account.positions.keys()):
                 asset = self.assets.get(coin)
                 usable = asset is not None and not asset.delisted and coin in self._view.mids
@@ -470,7 +537,7 @@ class Engine:
         return (
             coin in self._view.frozen
             or coin in self.state.pending()
-            or any(row.leader in self._held for row in self.state.contributors(coin))
+            or (any(row.leader in self._held for row in self.state.contributors(coin)) and not self._stopped(coin))
         )
 
     def _market(self, coin: str) -> tuple[Asset, Decimal] | None:
