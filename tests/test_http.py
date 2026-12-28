@@ -1,6 +1,7 @@
 """Exercise the actual HTTP listener on loopback with an offline upstream."""
 
 import json
+import socket
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
@@ -51,6 +52,37 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(status, 405)
             self.assertEqual(headers["Allow"], "POST, OPTIONS")
         self.assertEqual(self.request(path="/other", method="GET")[0], 404)
+
+    def raw(self, method, path, **headers):
+        """The bytes on the wire, because http.client hides a body that HEAD must not have."""
+        lines = [f"{method} {path} HTTP/1.1", "Host: localhost", *(f"{k}: {v}" for k, v in headers.items()), "", ""]
+        with socket.create_connection(self.server.server_address, timeout=4) as connection:
+            connection.sendall("\r\n".join(lines).encode())
+            with connection.makefile("rb") as stream:
+                head, _, body = stream.read().partition(b"\r\n\r\n")
+        status, *fields = head.decode().split("\r\n")
+        return int(status.split()[1]), [f for f in fields if not f.startswith("Date:")], body
+
+    def test_head_matches_get_without_a_body(self):
+        for path, want, headers in (
+            ("/healthz", 200, {}),
+            ("/mcp/manifest.json", 200, {}),
+            ("/.well-known/mcp.json", 200, {}),
+            ("/healthz?probe=1", 200, {"Origin": "https://copy.tgharbor.fyi"}),
+            ("/healthz", 403, {"Origin": "https://evil.example"}),
+            ("/other", 404, {}),
+            ("/mcp", 405, {}),
+        ):
+            with self.subTest(path=path, want=want):
+                status, fields, body = self.raw("HEAD", path, **headers)
+                get_status, get_fields, get_body = self.raw("GET", path, **headers)
+                self.assertEqual((status, body), (want, b""))
+                self.assertEqual((status, fields), (get_status, get_fields))
+                self.assertTrue(get_body)
+                self.assertIn(f"Content-Length: {len(get_body)}", fields)
+                for field in ("Content-Type: application/json", "Cache-Control: no-store",
+                              "Access-Control-Allow-Origin: *"):
+                    self.assertIn(field, fields)
 
     def test_preflight_and_origin(self):
         status, headers, _ = self.request(method="OPTIONS", Origin="http://localhost:6274")

@@ -319,7 +319,7 @@ docker run --rm -i hypertape-mcp:1.3.1
 docker run --rm -p 127.0.0.1:8788:8788 hypertape-mcp:1.3.1 --http --host 0.0.0.0
 ```
 
-Check `curl http://127.0.0.1:8788/healthz` and point your MCP client to `http://127.0.0.1:8788/mcp`. The [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports) returns JSON for POST requests, 202 for notifications and 405 for GET on `/mcp`. Sessions are optional. `GET /.well-known/mcp.json`, also at `/mcp/manifest.json`, describes the server and all its tools.
+Check `curl http://127.0.0.1:8788/healthz` and point your MCP client to `http://127.0.0.1:8788/mcp`. The [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports) returns JSON for POST requests, 202 for notifications and 405 for GET on `/mcp`. Sessions are optional. `GET /.well-known/mcp.json`, also at `/mcp/manifest.json`, describes the server and all its tools. Both paths and `/healthz` also answer HEAD.
 
 The HTTP server caps JSON bodies at 64 KiB, limits each IP to 60 calls in a rolling minute (a copy plan counts one per listed wallet in the feed and two per other wallet), and shares upstream results for 15 seconds. The upstream timeout is 12 seconds. Browser origins are restricted to `https://copy.tgharbor.fyi`, `https://hypertape.tgharbor.fyi` and loopback. Keep the listener private behind a trusted TLS proxy that strips or overwrites incoming `CF-Connecting-IP` and `X-Forwarded-For` headers before forwarding requests.
 

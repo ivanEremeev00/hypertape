@@ -119,7 +119,7 @@ class MCPHandler(BaseHTTPRequestHandler):
         for key, value in (headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
-        if body:
+        if body and self.command != "HEAD":
             self.wfile.write(body)
 
     def error(self, status, message, code=-32600, headers=None):
@@ -147,12 +147,13 @@ class MCPHandler(BaseHTTPRequestHandler):
         origins = self.headers.get_all("Origin", [])
         if origins and (len(origins) != 1 or not ORIGIN.fullmatch(origins[0])):
             return self.error(403, "Invalid origin")
-        if path == "/healthz" and self.command == "GET":
+        reading = self.command in ("GET", "HEAD")  # reply leaves out the body of a HEAD response
+        if path == "/healthz" and reading:
             return self.reply(200, {
                 "status": "ok", "server": mcp.SERVER_INFO["name"],
                 "version": mcp.SERVER_VERSION, "tools": len(mcp.TOOLS),
             })
-        if path in MANIFEST_PATHS and self.command == "GET":
+        if path in MANIFEST_PATHS and reading:
             return self.reply(200, mcp.manifest())
         if path not in MCP_PATHS:
             return self.error(404, "Not found")
@@ -213,7 +214,7 @@ class MCPHandler(BaseHTTPRequestHandler):
             return None
         return mcp.dispatch(item, default_protocol="2025-03-26")
 
-    do_GET = do_POST = do_OPTIONS = do_DELETE = route
+    do_GET = do_HEAD = do_POST = do_OPTIONS = do_DELETE = route
 
 
 def serve(host: str, port: int):
