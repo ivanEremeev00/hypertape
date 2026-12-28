@@ -36,7 +36,7 @@ INFO_CACHE = ContextVar("info_cache", default=None)
 
 
 def fetch_info(payload: dict):
-    """Only HTTP requests share a cache. Local stdio keeps fetching fresh snapshots."""
+    """Only HTTP requests share a cache and a weight budget. Local stdio keeps fetching fresh snapshots."""
     cache = INFO_CACHE.get()
     return cache.fetch(payload, post_info) if cache else post_info(payload)
 
@@ -332,7 +332,7 @@ def call_tool(params: dict) -> dict:
                 args["address"], data["verdict_summary"] if too_fast else None
             )
         text = json.dumps(data, indent=2, allow_nan=False)
-    except (InputError, copyharbor.FeedError) as exc:
+    except (InputError, copyharbor.FeedError, copyharbor.BusyError) as exc:
         return tool_error(str(exc))
     except (OSError, HTTPException) as exc:
         return tool_error(f"Hyperliquid request failed: {exc}")

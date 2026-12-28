@@ -39,7 +39,7 @@ curl -s https://copy.tgharbor.fyi/mcp -H 'Content-Type: application/json' -d '{"
 3. Show `eligible_wallets`, every `excluded_wallets` reason, `recommended_limits`, the fee and the risk.
 4. Give the user `hosted_launch_url`. The link selects wallets and the mode. The user signs in, enters the limits and starts.
 
-`CHECK_FAILED` means unknown, not safe. The server allows 60 calls a minute per IP, and a plan counts up to two per wallet.
+`CHECK_FAILED` means unknown, not safe. The public server checks about one wallet outside the feed per minute for all users together. When it is busy, the reason says how long to wait. The server allows 60 calls a minute per IP, and a plan counts up to two per wallet.
 
 ## Build the link yourself
 

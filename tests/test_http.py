@@ -5,10 +5,11 @@ import socket
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from unittest.mock import patch
 
-from hypertape_http import MCPServer, RateLimiter
+from copyharbor import BusyError
+from hypertape_http import MAX_WEIGHT_ENV, MCPServer, RateLimiter, WeightBudget, request_weight
 
 ADDRESS = "0x" + "a" * 40
 
@@ -141,6 +142,7 @@ class HTTPTests(unittest.TestCase):
 
     @patch("hypertape_mcp.post_info")
     def test_copyability_cache_and_expiry(self, upstream):
+        self.server.cache.budget.limit = 1000
         upstream.side_effect = [[], {"assetPositions": []}] * 2
         message = rpc("tools/call", name="hyperliquid_wallet_copyability", arguments={"address": ADDRESS})
         with patch("hypertape_http.monotonic", return_value=0) as now:
@@ -174,6 +176,97 @@ class HTTPTests(unittest.TestCase):
             for job in jobs:
                 self.assertEqual(job.result()[2]["result"]["structuredContent"]["mids"], {"BTC": 42})
             upstream.assert_called_once()
+
+    def test_all_clients_together_stay_under_the_weight_cap(self):
+        """Every client has its own IP address and ten new wallets, and all of them ask at once."""
+        weights = {"userFills": 120, "userAbstraction": 20, "clearinghouseState": 2, "spotClearinghouseState": 2}
+        fills = [{"time": i * 86_400_000, "coin": "BTC", "dir": "Open Long", "px": "1", "sz": "1", "closedPnl": "0"}
+                 for i in range(5)]
+        answers = {
+            "userFills": fills, "userAbstraction": "unifiedAccount",
+            "clearinghouseState": {"marginSummary": {"accountValue": "0"}, "assetPositions": []},
+            "spotClearinghouseState": {"balances": [{"coin": "USDC", "total": "5000"}]},
+        }
+        sent, lock = [], Lock()
+
+        def upstream(payload):
+            with lock:
+                sent.append((clock.return_value, weights[payload["type"]]))
+            return answers[payload["type"]]
+
+        def plan(client):
+            wallets = [f"0x{client:020x}{i:020x}" for i in range(10)]
+            message = rpc("tools/call", name="hyperliquid_build_copy_plan", arguments={"wallets": wallets})
+            status, _, reply = self.request(message, **{"CF-Connecting-IP": f"192.0.2.{client % 250}"})
+            self.assertEqual(status, 200)
+            return reply["result"]["structuredContent"]
+
+        self.assertEqual(self.server.cache.budget.limit, 150)
+        with (patch("hypertape_http.monotonic", return_value=1000.0) as clock,
+              patch("hypertape_mcp.post_info", side_effect=upstream), ThreadPoolExecutor(8) as pool):
+            client = 1
+            for now in (1000.0, 1030.0, 1059.9, 1060.0, 1100.0, 1120.0):
+                clock.return_value = now
+                plans = list(pool.map(plan, range(client, client + 8)))
+                client += 8
+                eligible = sum(len(p["eligible_wallets"]) for p in plans)
+                self.assertEqual(eligible, 1 if now in (1000.0, 1060.0, 1120.0) else 0)
+                for item in plans:
+                    self.assertEqual(len(item["eligible_wallets"]) + len(item["excluded_wallets"]), 10)
+                    self.assertEqual({w["reason_code"] for w in item["excluded_wallets"]}, {"CHECK_FAILED"})
+                    self.assertEqual(item["hosted_launch_url"] is None, not item["eligible_wallets"])
+        for start, _ in sent:
+            self.assertLessEqual(sum(w for at, w in sent if start <= at < start + 60), 150)
+        self.assertEqual(sum(w for _, w in sent), 3 * 144)
+
+    @patch("hypertape_mcp.post_info")
+    def test_a_busy_server_answers_without_calling_upstream(self, upstream):
+        upstream.return_value = {"BTC": "1"}
+        prices = rpc("tools/call", name="hyperliquid_mid_prices")
+        self.assertFalse(self.request(prices)[2]["result"].get("isError"))
+        self.server.cache.budget.limit = 3
+        self.assertFalse(self.request(prices)[2]["result"].get("isError"))  # from the cache
+        for name, arguments in (
+            ("wallet_copyability", {"address": ADDRESS}), ("wallet_positions", {"address": ADDRESS}),
+            ("wallet_fills", {"address": ADDRESS}), ("top_markets", {}), ("funding_extremes", {}),
+        ):
+            with self.subTest(tool=name):
+                status, _, reply = self.request(rpc("tools/call", name="hyperliquid_" + name, arguments=arguments))
+                self.assertEqual((status, reply["result"]["isError"]), (200, True))
+                self.assertRegex(reply["result"]["content"][0]["text"], r"busy.*Try again in \d+ seconds")
+        upstream.assert_called_once()
+
+    def test_weight_budget(self):
+        budget = WeightBudget(150)
+        with patch("hypertape_http.monotonic", return_value=0) as now:
+            with budget.spend(120):
+                now.return_value = 100  # A slow request keeps its weight, however long it takes.
+                with self.assertRaisesRegex(BusyError, "in 60 seconds"), budget.spend(31):
+                    self.fail("must not run")
+                with self.assertRaises(OSError), budget.spend(30):
+                    raise OSError  # Hyperliquid may have counted a failed request too.
+            now.return_value = 159.5
+            with self.assertRaisesRegex(BusyError, "in 1 seconds"), budget.spend(1):
+                self.fail("must not run")
+            now.return_value = 160
+            with budget.spend(150):
+                pass
+        self.assertEqual(budget.running, 0)
+
+    def test_request_weights(self):
+        for kind, weight in (
+            ("userFills", 120), ("userFillsByTime", 120), ("userAbstraction", 20), ("metaAndAssetCtxs", 20),
+            ("clearinghouseState", 2), ("spotClearinghouseState", 2), ("allMids", 2), ("userRole", 60), ("new", 20),
+        ):
+            self.assertEqual(request_weight(kind), weight, kind)
+
+    def test_weight_cap_from_the_environment(self):
+        with patch.dict("os.environ", {MAX_WEIGHT_ENV: "300"}):
+            self.assertEqual(WeightBudget().limit, 300)
+        for value in ("", "0", "-5", "1201", "150.5", "many", "٣"):
+            with (self.subTest(value=value), patch.dict("os.environ", {MAX_WEIGHT_ENV: value}),
+                  self.assertRaisesRegex(ValueError, MAX_WEIGHT_ENV)):
+                WeightBudget()
 
     def test_sliding_limit_and_proxy_addresses(self):
         self.assertEqual(self.server.limiter.limit, 60)

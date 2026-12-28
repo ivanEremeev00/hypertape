@@ -176,7 +176,7 @@ def test_tracked_wallets_link_to_their_markdown_report(chain, feed, monkeypatch)
 
     chain.fills = []
     assert link(SWING) == f"{SITE}/w/{SWING}"  # Local stdio does not contact CopyHarbor for this.
-    token = mcp.INFO_CACHE.set(hypertape_http.InfoCache())
+    token = mcp.INFO_CACHE.set(hypertape_http.InfoCache(hypertape_http.WeightBudget(10_000)))
     try:
         assert link(SWING.upper().replace("X", "x")) == f"{SITE}/wallets/{SWING}.md"
         assert link(SCALP) == f"{SITE}/wallets/{SCALP}.md"
@@ -495,6 +495,7 @@ def plan_message(wallets):
 
 
 def test_a_plan_over_http_shares_the_cache_and_costs_more(server, chain, feed):
+    server.cache.budget.limit = 10_000
     wallets = [addr(i) for i in range(1, 11)]
     for _ in range(2):
         status, data = http(server, "POST", "/mcp", plan_message(wallets))
@@ -502,6 +503,36 @@ def test_a_plan_over_http_shares_the_cache_and_costs_more(server, chain, feed):
         assert len(chain.calls) == 30  # the second plan is answered from the cache
     assert len(server.limiter.hits["127.0.0.1"]) == 40
     assert http(server, "POST", "/mcp", [plan_message(wallets), plan_message(wallets)])[0] == 429
+
+
+def test_wallets_over_the_weight_cap_are_excluded(server, chain, feed):
+    """120 + 20 + 2 pays for one unknown wallet. Feed wallets need no request and stay in the plan."""
+    wallets = [SWING, *(addr(i) for i in range(1, 10))]
+    data = http(server, "POST", "/mcp", plan_message(wallets))[1]["result"]["structuredContent"]
+    assert sum(map(hypertape_http.request_weight, chain.calls)) == 142 and chain.calls.count("userFills") == 1
+    eligible = [w["address"] for w in data["eligible_wallets"]]
+    assert len(eligible) == 2 and SWING in eligible
+    assert data["hosted_launch_url"] == f"{SITE}/app/?wallets={','.join(eligible)}&mode=paper"
+    commands = " ".join(data["self_hosted_cli_commands"])
+    assert len(data["excluded_wallets"]) == 8
+    for wallet in data["excluded_wallets"]:
+        assert wallet["reason_code"] == "CHECK_FAILED" and wallet["eligible"] is False
+        assert "busy" in wallet["reason"] and re.search(r"Try again in \d+ seconds", wallet["reason"])
+        assert wallet["address"] not in data["hosted_launch_url"] and wallet["address"] not in commands
+
+
+def test_a_plan_without_budget_sends_nothing(server, chain, feed):
+    server.cache.budget.limit = 100
+    data = http(server, "POST", "/mcp", plan_message([CUSTOM]))[1]["result"]["structuredContent"]
+    assert chain.calls == [] and data["eligible_wallets"] == [] and data["hosted_launch_url"] is None
+
+
+def test_stdio_has_no_weight_cap(chain, feed, monkeypatch):
+    monkeypatch.setenv(hypertape_http.MAX_WEIGHT_ENV, "1")
+    data = plan(*(addr(i) for i in range(1, 11)))
+    assert len(data["eligible_wallets"]) == 10 and len(chain.calls) == 30
+    for _ in range(3):
+        call("wallet_copyability", address=CUSTOM)
 
 
 def test_call_cost(feed):

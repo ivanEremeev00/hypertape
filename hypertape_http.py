@@ -1,12 +1,14 @@
 """Stateless, JSON-only Streamable HTTP transport for HyperTape."""
 
 import json
+import os
 import re
 import secrets
 import signal
 import sys
 from collections import OrderedDict, deque
 from concurrent.futures import Future
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
 from math import ceil
@@ -14,6 +16,7 @@ from threading import Lock
 from time import monotonic
 
 import hypertape_mcp as mcp
+from copyharbor import BusyError
 
 BODY_LIMIT = 64 * 1024
 MCP_PATHS = ("/mcp", "/mcp/")
@@ -23,11 +26,81 @@ ORIGIN = re.compile(
     re.IGNORECASE,
 )
 
+# Hyperliquid allows 1,200 weight a minute per IP address. Our other services on the same address need up
+# to 810, so this server keeps to 150 unless the environment says otherwise.
+MAX_WEIGHT = 150
+MAX_WEIGHT_ENV = "HYPERTAPE_MCP_MAX_WEIGHT_PER_MIN"
+# https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits
+LIGHT = {"l2Book", "allMids", "clearinghouseState", "orderStatus", "spotClearinghouseState", "exchangeStatus"}
+# 20, and more for every 20 fills returned. The largest answer has 2,000 fills.
+FILLS = {"userFills", "userFillsByTime"}
+
+
+def request_weight(kind):
+    """The most that one info request can weigh."""
+    if kind in LIGHT:
+        return 2
+    return 120 if kind in FILLS else 60 if kind == "userRole" else 20
+
+
+def max_weight():
+    text = os.environ.get(MAX_WEIGHT_ENV, str(MAX_WEIGHT))
+    if not re.fullmatch(r"[0-9]{1,4}", text) or not 1 <= int(text) <= 1200:
+        raise ValueError(f"{MAX_WEIGHT_ENV} must be a whole number from 1 to 1200")
+    return int(text)
+
+
+class WeightBudget:
+    """Caps the weight of all requests to Hyperliquid in any minute, whoever asks.
+
+    The weight is reserved before a request is sent and stays reserved until a minute after it ended,
+    because it is unknown when in between Hyperliquid counted it.
+    """
+
+    def __init__(self, limit=None, window=60):
+        self.limit = max_weight() if limit is None else limit
+        self.window = window
+        self.lock = Lock()
+        self.running = 0
+        self.ended = deque()
+
+    @contextmanager
+    def spend(self, weight):
+        with self.lock:
+            now = monotonic()
+            while self.ended and self.ended[0][0] <= now - self.window:
+                self.ended.popleft()
+            excess = self.running + sum(w for _, w in self.ended) + weight - self.limit
+            if excess > 0:
+                raise BusyError(
+                    f"The server is busy and has reached its Hyperliquid rate limit. "
+                    f"Try again in {self.wait_for(excess, now)} seconds."
+                )
+            self.running += weight
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.running -= weight
+                self.ended.append((monotonic(), weight))
+
+    def wait_for(self, excess, now):
+        """Seconds until enough finished requests leave the window, or a full window if they are not enough."""
+        for ended, weight in self.ended:
+            excess -= weight
+            if excess <= 0:
+                return max(1, ceil(ended + self.window - now))
+        return self.window
+
 
 class InfoCache:
-    """Share in-flight lookups without blocking unrelated wallets or caching failures."""
+    """Share in-flight lookups without blocking unrelated wallets or caching failures.
 
-    def __init__(self):
+    Only a request that really goes to Hyperliquid uses the budget.
+    """
+
+    def __init__(self, budget=None):
+        self.budget = budget or WeightBudget()
         self.lock = Lock()
         self.entries = OrderedDict()
         self.pending = {}
@@ -46,7 +119,8 @@ class InfoCache:
         if future is not None:
             return future.result(timeout=12)
         try:
-            result = load(payload)
+            with self.budget.spend(request_weight(payload["type"])):
+                result = load(payload)
             with self.lock:
                 self.entries[key] = (monotonic() + 15, result)
                 if len(self.entries) > 64:
@@ -95,7 +169,7 @@ class MCPServer(ThreadingHTTPServer):
     daemon_threads = False  # Let bounded in-flight requests finish at shutdown.
 
     def __init__(self, address):
-        self.cache = InfoCache()
+        self.cache = InfoCache()  # one server per process, so its budget covers every client
         self.limiter = RateLimiter()
         super().__init__(address, MCPHandler)
 

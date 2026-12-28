@@ -45,6 +45,10 @@ class FeedError(Exception):
     """The public wallet feed is missing, malformed or too old to rely on."""
 
 
+class BusyError(Exception):
+    """The server's own share of Hyperliquid's request limit is used up. Nothing was sent."""
+
+
 # Links
 
 
@@ -223,6 +227,8 @@ def assess(address: str, row: dict | None, verdict: dict | None, fetch) -> dict:
                 code = "TOO_FEW_FILLS" if tier == "INSUFFICIENT_DATA" else "HFT_OR_SCALP"
                 return out | {"eligible": False} | exclusion(code, sample["verdict_summary"])
         problem = collateral_problem(address, verdict, fetch)
+    except BusyError as error:
+        problem = exclusion("CHECK_FAILED", f"Not checked, so it is left out. {error}")
     except UPSTREAM_ERRORS:
         problem = exclusion("CHECK_FAILED", "It could not be checked right now, so it is left out. Try again in a minute.")
     if problem:
