@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, wait
 from concurrent.futures import TimeoutError as FutureTimeout
 from contextvars import copy_context
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from http.client import HTTPException
-from math import isfinite
 from threading import Lock
 from time import monotonic, time
 
@@ -26,6 +26,10 @@ REPO = "https://github.com/ivanEremeev00/hypertape"
 # The copy bot refuses any other builder or fee. A test keeps these equal to hypertape_copy.constants.
 BUILDER_ADDRESS = "0xA166AB3eA874981B6758D110F7640aDa73974824"
 FEE_PCT = 0.03
+TAKER_FEE_BPS = 4.5  # Hyperliquid's own taker fee
+# The feed's own limits for the tiers of the estimated copy cost, in bps of equity a day.
+LOW_COPY_COST = 5.0
+MODERATE_COPY_COST = 15.0
 
 MAX_WALLETS = 10  # the copy bot follows at most ten
 MAX_AGE_S = 3600  # the copy bot calls an older feed stale too
@@ -94,9 +98,23 @@ def get_json(url: str, timeout: float = 5):
 
 
 def number(value) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return value
+    # Also rejects NaN, infinity and an integer too large for float arithmetic.
+    return value if abs(value) <= sys.float_info.max else None
+
+
+def count_or_none(value) -> int | None:
+    return value if type(value) is int and 0 <= value <= 1_000_000 else None
+
+
+def date_or_none(value) -> str | None:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        return None
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        return None
 
 
 def text_or_none(value) -> str | None:
@@ -105,6 +123,55 @@ def text_or_none(value) -> str | None:
 
 def is_address(value) -> bool:
     return isinstance(value, str) and re.fullmatch(r"0x[0-9a-fA-F]{40}", value) is not None
+
+
+def copy_cost(row: dict) -> tuple[float | None, str | None]:
+    """Estimated fees of mirroring every fill, in bps of equity a day, and its tier.
+
+    An older feed has no such field. The cost then comes from turnover_30d with the feed's own formula and rounding.
+    """
+    cost = number(row.get("copy_cost_bps_day"))
+    if cost is None or cost < 0:
+        turnover = number(row.get("turnover_30d"))
+        cost = None
+        if turnover is not None and turnover >= 0:
+            cost = number(turnover * (TAKER_FEE_BPS + FEE_PCT * 100) / 30)
+            cost = round(cost, 1) if cost is not None else None
+    tier = row.get("copy_cost_tier")
+    if tier not in ("low", "moderate", "high"):
+        tier = None
+        if cost is not None:
+            tier = "low" if cost <= LOW_COPY_COST else "moderate" if cost <= MODERATE_COPY_COST else "high"
+    return cost, tier
+
+
+def feed_fields(row: dict) -> dict:
+    """Copy cost and track record of a feed row. A field that the feed lacks or garbles is null."""
+    cost, tier = copy_cost(row)
+    code = row.get("filter_code")
+    return {
+        "copy_cost_bps_day": cost,
+        "copy_cost_tier": tier,
+        "days_in_list": count_or_none(row.get("days_in_list")),
+        "streak_days": count_or_none(row.get("streak_days")),
+        "first_seen_date": date_or_none(row.get("first_seen_date")),
+        "filter_code": code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code) else None,
+    }
+
+
+def no_capital(row: dict) -> bool:
+    value = number(row.get("av"))
+    return row.get("filter_code") == "no_capital" or (value is not None and value <= 0)
+
+
+def filter_problem(row: dict) -> dict | None:
+    """Why the feed does not list this wallet as copyable, or None."""
+    if row["copyable"]:
+        return None
+    reason = text_or_none(row.get("filter_reason"))
+    if no_capital(row):
+        return exclusion("NO_CAPITAL", reason or "No capital: its account value is zero, negative or unknown.")
+    return exclusion("HFT_OR_SCALP", reason or "Trades too fast to copy (HFT or scalp filter).")
 
 
 def parse_feed(raw) -> dict:
@@ -119,8 +186,8 @@ def parse_feed(raw) -> dict:
             if isinstance(row, dict) and is_address(row.get("addr")):
                 # A wallet counts as copyable only when the list, the flag and the badge agree.
                 copyable = key == "wallets" and row.get("copyable") is not False and row.get("style") in STYLES[1:]
-                rows[row["addr"].lower()] = {**row, "copyable": copyable}
-    return {"time": raw["data_ts"], "rows": rows}
+                rows[row["addr"].lower()] = {**row, "copyable": copyable and not no_capital(row)}
+    return {"time": raw["data_ts"], "rows": rows, "history_days": count_or_none(raw.get("universe_history_days"))}
 
 
 def parse_leaders(raw) -> dict:
@@ -157,7 +224,11 @@ class Source:
                     self.next = monotonic() + 120
                 except UPSTREAM_ERRORS:
                     self.next = monotonic() + 20  # keep the last good copy until it is too old
-            data = self.data
+        return self.recent()
+
+    def recent(self) -> dict | None:
+        """What get() returned last, unless it is too old by now. Never waits for the network."""
+        data = self.data
         return data if data and abs(time() - data["time"]) <= MAX_AGE_S else None
 
     def known(self) -> dict:
@@ -175,6 +246,16 @@ def feed_or_error() -> dict:
     if feed is None:
         raise FeedError("The CopyHarbor wallet feed is unavailable or more than an hour old. Try again in a minute.")
     return feed
+
+
+def feed_details(address: str, fetch_feed: bool) -> tuple[dict, str | None]:
+    """Feed fields of a tracked wallet, and why it has no capital to copy. Empty for any other wallet."""
+    feed = FEED.get() if fetch_feed else FEED.recent()
+    row = feed["rows"].get(address.lower()) if feed else None
+    if row is None:
+        return {}, None
+    problem = filter_problem(row) if no_capital(row) else None
+    return feed_fields(row) | {"universe_history_days": feed["history_days"]}, problem and problem["reason"]
 
 
 # Checks
@@ -219,6 +300,17 @@ def pace_warning(rate: float | None) -> list[str]:
     return [f"About {rate:g} fills per day.{score} Delayed entries are riskier and fees add up. Try paper mode first."]
 
 
+def costly(item: dict) -> bool:
+    cost = item.get("copy_cost_bps_day")
+    return cost is not None and cost > MODERATE_COPY_COST
+
+
+def cost_warning(item: dict) -> list[str]:
+    if not costly(item):
+        return []
+    return [f"High estimated copy cost: about {item['copy_cost_bps_day']:g} bps of equity per day in fees."]
+
+
 def assess(address: str, row: dict | None, verdict: dict | None, fetch) -> dict:
     """One wallet: eligible, or excluded with an exact reason. Anything unreadable is excluded, never assumed fine."""
     out = {"address": address, "tracked": row is not None}
@@ -226,9 +318,9 @@ def assess(address: str, row: dict | None, verdict: dict | None, fetch) -> dict:
         if row:
             rate = number(row.get("fills_day"))
             out |= {"style": row.get("style"), "rank": number(row.get("rank")), "fills_per_day": rate}
-            if not row["copyable"]:
-                reason = text_or_none(row.get("filter_reason")) or "Trades too fast to copy (HFT or scalp filter)."
-                return out | {"eligible": False} | exclusion("HFT_OR_SCALP", reason)
+            out |= feed_fields(row)
+            if problem := filter_problem(row):
+                return out | {"eligible": False} | problem
         else:
             sample = analyze_fills(fetch({"type": "userFills", "user": address}), 200)
             tier, rate = sample["classification"], sample["fills_per_day"]
@@ -246,7 +338,7 @@ def assess(address: str, row: dict | None, verdict: dict | None, fetch) -> dict:
         problem = exclusion("CHECK_FAILED", "It could not be checked right now, so it is left out. Try again in a minute.")
     if problem:
         return out | {"eligible": False} | problem
-    return out | {"eligible": True, "warnings": pace_warning(rate)}
+    return out | {"eligible": True, "warnings": pace_warning(rate) + cost_warning(out)}
 
 
 def assess_all(addresses: list[str], feed: dict | None, fetch) -> list[dict]:
@@ -269,17 +361,23 @@ def assess_all(addresses: list[str], feed: dict | None, fetch) -> list[dict]:
     ]
 
 
-def ranked(feed: dict, style: str) -> list[dict]:
-    return [row for row in feed["rows"].values() if row["copyable"] and style in ("any", row["style"])]
+def ranked(feed: dict, style: str, low_cost_only: bool = False, max_cost: float | None = None) -> list[dict]:
+    """Copyable wallets in rank order. A wallet of unknown cost does not pass a cost filter."""
+    def fits(row: dict) -> bool:
+        cost, tier = copy_cost(row)
+        low = tier == "low" or (cost is not None and cost <= LOW_COPY_COST)
+        return (low or not low_cost_only) and (max_cost is None or (cost is not None and cost <= max_cost))
+
+    return [row for row in feed["rows"].values() if row["copyable"] and style in ("any", row["style"]) and fits(row)]
 
 
-def pick_top(feed: dict, style: str, fetch) -> tuple[list[dict], list[dict]]:
+def pick_top(rows: list[dict], feed: dict, fetch) -> tuple[list[dict], list[dict]]:
     """The first three wallets in rank order that passed every check, and the ones skipped on the way.
 
     At most twelve wallets are looked at, so a missing verdict list cannot start a flood of live checks.
     """
     picked, skipped = [], []
-    queue = [row["addr"].lower() for row in ranked(feed, style)[:12]]
+    queue = [row["addr"].lower() for row in rows[:12]]
     while queue and len(picked) < PICK:
         batch, queue = queue[:4], queue[4:]
         for item in assess_all(batch, feed, fetch):
@@ -297,13 +395,16 @@ def with_actions(item: dict, trade: dict | None = None) -> dict:
     return item | {"copyharbor_actions": wallet_actions(item["address"], problem, trade)}
 
 
-def top_wallets(limit: int, style: str, fetch) -> dict:
+def top_wallets(
+    limit: int, style: str, fetch, low_cost_only: bool = False, max_copy_cost_bps_day: float | None = None
+) -> dict:
     feed = feed_or_error()
-    picked, _ = pick_top(feed, style, fetch)
+    rows = ranked(feed, style, low_cost_only, max_copy_cost_bps_day)
+    picked, _ = pick_top(rows, feed, fetch)
     verdicts = (LEADERS.get() or {"rows": {}})["rows"]
     confirmed = {item["address"] for item in picked}
     wallets = []
-    for row in ranked(feed, style)[:limit]:
+    for row in rows[:limit]:
         address = row["addr"].lower()
         verdict = verdicts.get(address)
         problem = collateral_problem(address, verdict, fetch) if verdict else None
@@ -320,6 +421,7 @@ def top_wallets(limit: int, style: str, fetch) -> dict:
             "max_drawdown_pct": round(drawdown * 100, 2) if drawdown is not None else None,
             "fills_per_day": number(row.get("fills_day")),
             "median_hold_minutes": number(row.get("median_hold_min")),
+            **feed_fields(row),
             "open_positions_count": len(positions) if isinstance(positions, list) else None,
             "eligible": True if address in confirmed else (problem is None if verdict else None),
             "ineligible_reason": problem["reason"] if problem else None,
@@ -328,6 +430,7 @@ def top_wallets(limit: int, style: str, fetch) -> dict:
     return {
         "data_time": datetime.fromtimestamp(feed["time"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "style": style,
+        "universe_history_days": feed["history_days"],
         "wallets": wallets,
         "eligible_note": "false: the copy bot would open nothing from this wallet now. null: not checked.",
         "copyharbor_actions": {
@@ -393,11 +496,13 @@ def copy_plan(
 ) -> dict:
     """Check the wallets, or pick three, and return links, limits and commands. Places nothing."""
     if addresses:
-        checked = assess_all(addresses, FEED.get(), fetch)
+        feed = FEED.get()
+        checked = assess_all(addresses, feed, fetch)
         eligible = [item for item in checked if item["eligible"]]
         excluded = [item for item in checked if not item["eligible"]]
     else:
-        eligible, excluded = pick_top(feed_or_error(), "any", fetch)
+        feed = feed_or_error()
+        eligible, excluded = pick_top(ranked(feed, "any"), feed, fetch)
     paper, trade = mode == "paper", trade or trade_settings()
     limits = recommended_limits(budget_usd, max_leverage)
     notes = [
@@ -419,6 +524,11 @@ def copy_plan(
         notes.append("The hosted app allows at most $25,000 of total exposure, so the limits stop there.")
     if eligible and limits["max_total_usd"] / len(eligible) < 50:
         notes.append("This budget is small for this many wallets. Orders under Hyperliquid's $10 minimum are not copied.")
+    costs = [item["copy_cost_bps_day"] for item in eligible if item.get("copy_cost_bps_day") is not None]
+    high = [f"{item['address']} (about {item['copy_cost_bps_day']:g})" for item in eligible if costly(item)]
+    warnings = []
+    if high:
+        warnings.append(f"High estimated copy cost, over {MODERATE_COPY_COST:g} bps of equity per day: {', '.join(high)}.")
     links = [item["address"] for item in eligible]
     return {
         "mode": mode,
@@ -427,7 +537,11 @@ def copy_plan(
         "budget_usd": budget_usd,
         "eligible_wallets": [with_actions(item, trade) for item in eligible],
         "excluded_wallets": [with_actions(item, trade) for item in excluded],
+        # Average of the eligible wallets with a known cost. Wallets outside the feed have none.
+        "avg_copy_cost_bps_day": number(round(sum(cost / len(costs) for cost in costs), 2)) if costs else None,
+        "universe_history_days": feed["history_days"] if feed else None,
         "recommended_limits": limits,
+        "warnings": warnings,
         "notes": notes,
         "hosted_launch_url": app_url(links, paper, trade) if links else None,
         "self_hosted_cli_commands": cli_commands(eligible, limits, budget_usd, paper, trade) if links else [],
@@ -490,9 +604,10 @@ WORKFLOW = """\
 1. Ask for the budget and whether they want paper or live. Suggest paper first.
 2. Find wallets with `hyperliquid_top_wallets`, or check the user's own choice with `hyperliquid_wallet_copyability`.
    A high profit does not mean that a wallet can be copied. HFT and scalp wallets cannot.
+   `copy_cost_bps_day` estimates the fees of copying it. `low_cost_only=true` lists only wallets up to 5 bps a day.
 3. Call `hyperliquid_build_copy_plan` with the wallets, `budget_usd`, `max_leverage` and `mode`.
    If the user wants them, add `direction="fade"` (the opposite side), `stop_loss_pct` and `take_profit_pct`.
-4. Show the eligible wallets, each excluded wallet with its reason, the limits, the fee and the risk.
+4. Show the eligible wallets, `warnings`, each excluded wallet with its reason, the limits, the fee and the risk.
 5. Give the user `hosted_launch_url`, or `self_hosted_cli_commands` if they want to keep the key on their computer.
 6. The user signs in and starts. This server cannot trade, and it never needs a key.
 

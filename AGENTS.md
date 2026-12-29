@@ -1,13 +1,13 @@
 # Instructions for AI agents
 
-This repository holds the read-only Hyperliquid MCP server and `hypertape-copy`, the open-source engine of [CopyHarbor](https://copy.tgharbor.fyi). Current version: 1.4.1.
+This repository holds the read-only Hyperliquid MCP server and `hypertape-copy`, the open-source engine of [CopyHarbor](https://copy.tgharbor.fyi). Current version: 1.4.2.
 
 ## Helping a user copy Hyperliquid wallets
 
 Read [skills/copyharbor/SKILL.md](skills/copyharbor/SKILL.md). In short:
 
 1. Use the MCP server at `https://copy.tgharbor.fyi/mcp` (Streamable HTTP, no login).
-2. Call `hyperliquid_top_wallets` or `hyperliquid_wallet_copyability`, then `hyperliquid_build_copy_plan`.
+2. Call `hyperliquid_top_wallets` or `hyperliquid_wallet_copyability`, then `hyperliquid_build_copy_plan`. `copy_cost_bps_day` estimates the copying fees per day, `low_cost_only=true` lists only cheap wallets, and `days_in_list` is the track record over `universe_history_days` (61 days in December 2026).
 3. Give the user `hosted_launch_url`, or `https://copy.tgharbor.fyi/app/?wallets=<addr1>,<addr2>&mode=paper`. Optional: `&direction=fade` (the opposite side), `&sl=8` and `&tp=20` (stop-loss and take-profit in % price move).
 4. For the self-hosted bot, start with `hypertape-copy schema` and add `--json` to every command.
 

@@ -219,7 +219,7 @@ There is no telemetry. The bot contacts Hyperliquid and, with `feed_leaders` or 
 
 Ask your agent *“How long does this wallet hold positions, and how quickly would I have to react to its trades?”* Include a public wallet address.
 
-**HyperTape MCP v1.4.1** supports remote Streamable HTTP and local stdio. Both offer eight read-only tools without API keys or wallet connections. They query Hyperliquid’s public [`/info` endpoint](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint) and never sign transactions, place orders or touch funds. Wallet lookups send only the public address and query type. `hyperliquid_top_wallets` and `hyperliquid_build_copy_plan` also download CopyHarbor's public wallet lists. They send no address to CopyHarbor.
+**HyperTape MCP v1.4.2** supports remote Streamable HTTP and local stdio. Both offer eight read-only tools without API keys or wallet connections. They query Hyperliquid’s public [`/info` endpoint](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint) and never sign transactions, place orders or touch funds. Wallet lookups send only the public address and query type. `hyperliquid_top_wallets` and `hyperliquid_build_copy_plan` also download CopyHarbor's public wallet lists. They send no address to CopyHarbor.
 
 The [Official MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.ivanEremeev00%2Fhypertape) ID is `io.github.ivanEremeev00/hypertape`. See [llms.txt](https://copy.tgharbor.fyi/llms.txt) for a concise guide to the tools, scoring rules and free Telegram alerts.
 
@@ -249,8 +249,8 @@ For [Cursor](https://cursor.com/docs/context/mcp), merge this into `.cursor/mcp.
 | --- | --- | --- |
 | `hyperliquid_wallet_copyability` | `address`, `max_fills=200` (clamped to 20–500) | Score from 0 to 100, tier, verdict, fills/day, median hold, win rate, closed PnL, volume, coin count and open position count |
 | `hyperliquid_wallet_positions` | `address` | Account value, margin used, margin as a percentage of equity and open perps sorted by notional |
-| `hyperliquid_top_wallets` | `limit=10` (1–50), `style="any"` (`swing`, `intraday`) | Ranked copyable wallets with PnL, drawdown, pace and eligibility, and one link that opens the top three eligible wallets in CopyHarbor |
-| `hyperliquid_build_copy_plan` | `wallets` (up to 10, or none to pick three), `budget_usd=200` (20–100,000), `max_leverage=3` (1–5), `mode="paper"` (`live`), `direction="copy"` (`fade`), optional `stop_loss_pct` (1–95) and `take_profit_pct` (1–500) | Eligible and excluded wallets with reasons, recommended limits, a launch link, `hypertape-copy` commands and the fee. It places no order |
+| `hyperliquid_top_wallets` | `limit=10` (1–50), `style="any"` (`swing`, `intraday`), `low_cost_only=false`, optional `max_copy_cost_bps_day` (0 or more) | Ranked copyable wallets with PnL, drawdown, pace, estimated copy cost, track record and eligibility, and one link that opens the top three eligible wallets in CopyHarbor |
+| `hyperliquid_build_copy_plan` | `wallets` (up to 10, or none to pick three), `budget_usd=200` (20–100,000), `max_leverage=3` (1–5), `mode="paper"` (`live`), `direction="copy"` (`fade`), optional `stop_loss_pct` (1–95) and `take_profit_pct` (1–500) | Eligible and excluded wallets with reasons, copy cost per wallet and on average, warnings, recommended limits, a launch link, `hypertape-copy` commands and the fee. It places no order |
 | `hyperliquid_top_markets` | `limit=15` (1–50), `sort_by="open_interest"` | Perps ranked by `open_interest`, `volume` (24h) or `funding_abs` |
 | `hyperliquid_funding_extremes` | `limit=10` (1–25 per side) | Highest positive and most negative hourly funding among markets with at least $100,000 in open interest |
 | `hyperliquid_wallet_fills` | `address`, `limit=20` (1–50) | Latest trades first, with side, direction, price, size, notional, closed PnL and fees |
@@ -260,7 +260,14 @@ Every successful MCP result includes `realtime_alerts` with links to [@HyperTape
 
 The server also has three resources (`copyharbor://overview`, `copyharbor://top-wallets`, `copyharbor://agent-workflow`) and two prompts (`pick-hyperliquid-wallets`, `check-wallet-before-copying`).
 
-A copy plan excludes wallets that trade too fast, use portfolio margin, or hold under $1,000 of USDC equity. A wallet that cannot be read is excluded as `CHECK_FAILED`. Wallets in the feed use its filter, and all others are scored from their latest 200 fills.
+Wallets in CopyHarbor's feed also have these fields. A field is `null` when the feed does not have it.
+
+- `copy_cost_bps_day` estimates the fees of copying every fill, in basis points of equity per day: `turnover_30d × 7.5 / 30`, from Hyperliquid's 4.5 bps taker fee plus the 3 bps builder fee. `copy_cost_tier` is `low` up to 5, `moderate` up to 15 and `high` above. `low_cost_only=true` keeps the low tier.
+- `days_in_list`, `streak_days` and `first_seen_date` are the wallet's track record in our daily snapshots, 61 days as of 29 December 2026. `universe_history_days` has the current number. A streak counts consecutive snapshots, and a wallet first seen on the oldest one may have been listed earlier.
+
+`hyperliquid_wallet_copyability` includes them on the remote server. Local stdio adds them only after another tool has loaded the feed.
+
+A copy plan excludes wallets that trade too fast, have no capital (`NO_CAPITAL`), use portfolio margin, or hold under $1,000 of USDC equity. A wallet that cannot be read is excluded as `CHECK_FAILED`. Wallets in the feed use its filter, and all others are scored from their latest 200 fills.
 
 Use a public `0x` address with 40 hex digits. Funding APR is the current hourly rate multiplied by 8,760, without compounding.
 
@@ -330,9 +337,9 @@ hypertape-mcp --http --host 127.0.0.1 --port 8788
 The Docker image runs as a non-root user and defaults to stdio. Choose one transport after building.
 
 ```bash
-docker build -t hypertape-mcp:1.4.1 .
-docker run --rm -i hypertape-mcp:1.4.1
-docker run --rm -p 127.0.0.1:8788:8788 hypertape-mcp:1.4.1 --http --host 0.0.0.0
+docker build -t hypertape-mcp:1.4.2 .
+docker run --rm -i hypertape-mcp:1.4.2
+docker run --rm -p 127.0.0.1:8788:8788 hypertape-mcp:1.4.2 --http --host 0.0.0.0
 ```
 
 Check `curl http://127.0.0.1:8788/healthz` and point your MCP client to `http://127.0.0.1:8788/mcp`. The [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports) returns JSON for POST requests, 202 for notifications and 405 for GET on `/mcp`. Sessions are optional. `GET /.well-known/mcp.json`, also at `/mcp/manifest.json`, describes the server and all its tools. Both paths and `/healthz` also answer HEAD.

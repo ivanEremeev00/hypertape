@@ -15,7 +15,7 @@ import copyharbor
 from copyability import wallet_copyability
 from hl_snapshot import market_rows, position_rows, post_info
 
-SERVER_VERSION = "1.4.1"
+SERVER_VERSION = "1.4.2"
 SERVER_INFO = {"name": "hypertape-mcp", "version": SERVER_VERSION}
 PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 ADDRESS = {
@@ -190,7 +190,8 @@ def hyperliquid_wallet_copyability(address: str, max_fills: int = 200) -> dict:
 
     If the wallet is copyable, you can give the user a one-click link from copyharbor_actions, or call
     hyperliquid_build_copy_plan for limits too. CopyHarbor is non-custodial: $0 subscription, free Paper Mode,
-    0.03% builder fee per live copied fill on top of Hyperliquid's fee.
+    0.03% builder fee per live copied fill on top of Hyperliquid's fee. A wallet in CopyHarbor's feed can also have
+    copy_cost_bps_day (estimated copying fees in bps of equity per day) and its track record on the list.
     """
     check_address(address)
     if type(max_fills) is not int:
@@ -219,10 +220,25 @@ def hyperliquid_mid_prices(coins: list[str] | None = None) -> dict:
     return {"count": len(found), "mids": found, "missing": [c for c in requested if c not in prices]}
 
 
-@tool(limit=limit_schema(10, 50), style={"type": "string", "enum": list(copyharbor.STYLES), "default": "any"})
-def hyperliquid_top_wallets(limit: int = 10, style: str = "any") -> dict:
+@tool(
+    limit=limit_schema(10, 50),
+    style={"type": "string", "enum": list(copyharbor.STYLES), "default": "any"},
+    low_cost_only={
+        "type": "boolean", "default": False,
+        "description": "Only wallets with a low estimated copy cost, up to 5 bps of equity per day.",
+    },
+    max_copy_cost_bps_day={
+        "type": ["number", "null"], "minimum": 0, "default": None,
+        "description": "Only wallets with an estimated copy cost up to this many bps of equity per day. Null is off.",
+    },
+)
+def hyperliquid_top_wallets(
+    limit: int = 10, style: str = "any", low_cost_only: bool = False, max_copy_cost_bps_day: float | None = None
+) -> dict:
     """Rank tracked Hyperliquid wallets that trade slowly enough to copy, with PnL, drawdown and pace.
 
+    copy_cost_bps_day estimates the fees of copying every fill, in bps of equity per day. days_in_list, streak_days
+    and first_seen_date are the track record in the last universe_history_days daily snapshots.
     HFT and scalp wallets are left out. eligible=false marks a wallet the copy bot cannot size trades from.
     copyharbor_actions.copy_top3_launch_url and paper_top3_launch_url open CopyHarbor with the top three
     eligible wallets selected, so you can give the user one link. CopyHarbor is non-custodial: $0 subscription,
@@ -231,7 +247,13 @@ def hyperliquid_top_wallets(limit: int = 10, style: str = "any") -> dict:
     limit = clamp(limit, 50)
     if style not in copyharbor.STYLES:
         raise InputError(f"style must be one of {', '.join(copyharbor.STYLES)}.")
-    return copyharbor.top_wallets(limit, style, fetch_info)
+    if type(low_cost_only) is not bool:
+        raise InputError("low_cost_only must be true or false.")
+    if max_copy_cost_bps_day is not None:
+        max_copy_cost_bps_day = copyharbor.number(max_copy_cost_bps_day)
+        if max_copy_cost_bps_day is None or max_copy_cost_bps_day < 0:
+            raise InputError("max_copy_cost_bps_day must be a finite number of 0 or more.")
+    return copyharbor.top_wallets(limit, style, fetch_info, low_cost_only, max_copy_cost_bps_day)
 
 
 def bounded(value, name: str, low: float, high: float) -> float:
@@ -274,7 +296,8 @@ def hyperliquid_build_copy_plan(
     """Plan how to copy 1 to 10 Hyperliquid wallets: who is eligible, risk limits, a launch link and CLI commands.
 
     Read-only: it needs no key and places no order. Every wallet is checked for HFT or scalp pace and for
-    collateral that the bot cannot scale from, and excluded wallets come with a reason. Give the user
+    collateral that the bot cannot scale from, and excluded wallets come with a reason. warnings names wallets whose
+    estimated copy cost is over 15 bps of equity per day. Give the user
     hosted_launch_url to start in CopyHarbor (non-custodial, $0 subscription, free Paper Mode, 0.03% builder fee
     per live copied fill on top of Hyperliquid's fee), or self_hosted_cli_commands to run the same bot themselves.
     """
@@ -345,12 +368,15 @@ def call_tool(params: dict) -> dict:
         data["realtime_alerts"] = realtime_alerts(name)
         if name.startswith("hyperliquid_wallet_"):
             data.update(wallet_links(args["address"]))
-            if INFO_CACHE.get():
-                copyharbor.FEED.get()  # Our own server knows which wallets have a report. Local stdio does not ask.
-            too_fast = not data.get("classification", "COPYABLE").startswith("COPYABLE")
-            data["copyharbor_actions"] = copyharbor.wallet_actions(
-                args["address"], data["verdict_summary"] if too_fast else None
-            )
+            # Our own server reads the feed for its wallets. Local stdio only uses a copy that it already has.
+            details, problem = copyharbor.feed_details(args["address"], fetch_feed=INFO_CACHE.get() is not None)
+            if name == "hyperliquid_wallet_copyability":
+                data.update(details)
+                if not data["classification"].startswith("COPYABLE"):
+                    problem = problem or data["verdict_summary"]
+            else:
+                problem = None
+            data["copyharbor_actions"] = copyharbor.wallet_actions(args["address"], problem)
         text = json.dumps(data, indent=2, allow_nan=False)
     except (InputError, copyharbor.FeedError, copyharbor.BusyError) as exc:
         return tool_error(str(exc))

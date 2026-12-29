@@ -3,7 +3,7 @@
   "name": "io.github.ivanEremeev00/hypertape",
   "title": "HyperTape — Hyperliquid Perps & Copyability MCP",
   "description": "CopyHarbor's read-only Hyperliquid MCP: wallet copyability, perps, funding. Open engine: HyperTape.",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "websiteUrl": "https://copy.tgharbor.fyi",
   "repository": {
     "url": "https://github.com/ivanEremeev00/hypertape",
